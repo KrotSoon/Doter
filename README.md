@@ -4,13 +4,13 @@ An independent, unofficial desktop companion for your own ChatGPT Dot: a compact
 
 ## Preview status
 
-This is an early Windows release. The native binaries, installer extraction/update self-test, route-isolation self-test and mascot tests pass. A fresh account sign-in, actual calls and notification recovery have not yet been exhaustively tested in the portable distribution. Report problems without sharing personal data.
+This is an early Windows release. The native binaries, installer extraction/update self-test, route-isolation self-test and mascot tests pass. A fresh account sign-in, Dot selection on the live service, actual calls and notification recovery have not yet been exhaustively tested in the portable distribution. Report problems without sharing personal data.
 
 ## Install
 
 1. Download the Windows x64 setup from the latest GitHub release. Compare its SHA-256 with the published checksum. The binary is not code-signed; review the source if you are unsure.
 2. Run the setup. It installs per-user to `%LOCALAPPDATA%\\DoterPortable` without administrator privileges. Microsoft Edge WebView2 Runtime and Windows .NET Framework 4.8 are required.
-3. On first launch, enter the URL of **your own Dot chat** (open your Dot in official ChatGPT and copy its URL). Sign in to your own account directly inside the WebView2 window. There is no shared session, cookie bundle, or password collection.
+3. Choose English or Russian in the installer. On first launch, sign in directly on the official ChatGPT page if required, select **your own Dot**, and confirm the selection in Doter. You can also paste your Dot URL manually. Subsequent launches reuse the local Doter browser profile. Doter does not import sessions from other apps or browsers, collect passwords, or copy cookies.
 4. Use the launcher shortcut to open or hide the window. To bind a Logitech mouse button, in Logi Options+ choose **Open application** and select `%LOCALAPPDATA%\\DoterPortable\\DoterLauncher.exe`. The app does not change Logitech settings automatically.
 5. Use the Doter menu → Pet to open the bundled neutral mascot, which works without extra assets. You may import your own authorized pet atlas with the documented `DoterPet.exe --import` command (see [Pet documentation](src/Pet/README.md)). No personal or third-party pet artwork is distributed.
 
@@ -20,6 +20,7 @@ This is an early Windows release. The native binaries, installer extraction/upda
 - A floating local animated pet, with quick access to chat, calls and Activity.
 - The separate call window shows the actual call-control card rather than a duplicate chat. If the site layout changes and the card cannot be identified, the degraded view exposes a stop/close control instead of conversation content.
 - Optional work/Codex usage meter: reads supported account rate-limit information using the installed Codex CLI's app-server after explicit opt-in. Only enable it if the local Codex account matches the Dot account. No model is invoked by a refresh. The native helper invokes only the installed signed official Codex CLI, without a shell or additional model call. If the required trusted CLI or quota data are unavailable, the meter shows unavailable/missing values rather than fabricated percentages.
+- Optional features remain disabled after first-run Dot selection. Use the Doter menu → Settings to configure them, then reopen Doter.
 - Optional notification suppression for the official ChatGPT app while this chat window is open. This affects the app's banners/sound, not just one Dot, so it is off by default. The original settings are restored on minimize/exit.
 
 ## Important: computer access
@@ -40,7 +41,7 @@ The project's own source files are separate from personal user data and official
 
 ## Для русскоязычных пользователей
 
-Doter — неофициальная оболочка для **своего** Дота в ChatGPT. Установите приложение, укажите ссылку на свой чат и войдите в свой аккаунт. Настройте удобную кнопку мыши в Logi Options+, выбрав `DoterLauncher.exe`. Плавающий питомец и компактное окно работают независимо от обычного окна ChatGPT.
+Doter — неофициальная оболочка для **своего** Дота в ChatGPT. Выберите русский или английский в установщике. При первом запуске войдите в свой аккаунт на официальной странице ChatGPT, если потребуется, выберите своего Дота и подтвердите выбор. Можно также вставить ссылку вручную. При следующих запусках используется собственная сохранённая сессия Doter. Программа не переносит авторизацию из других приложений или браузеров. Настройте удобную кнопку мыши в Logi Options+, выбрав `DoterLauncher.exe`. Питомец и компактный чат работают независимо от основного окна ChatGPT.
 
 **Важно:** чтобы Дот мог управлять вашим ПК, официальное приложение ChatGPT Desktop должно оставаться запущенным в фоне, а подключение компьютера должно быть включено. Полностью закрывать процесс ChatGPT, рассчитывая на удалённую работу через Doter, не стоит.
 
