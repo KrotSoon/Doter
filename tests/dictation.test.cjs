@@ -139,6 +139,69 @@ function suite(run, exact) {
       eq(run('probe'), 'recording'); eq(run('stop'), 'unavailable'); eq(log, []);
     }
   });
+  const dotField = '<div role="textbox" contenteditable="true" aria-label="Сообщение"></div>';
+  const send = button('Отправить','data-testid="send-button"');
+  const mic = button('Диктовать','data-testid="dot-audio-control"');
+  const dot = (contents, width=320) => '<section style="width:'+width+'px"><div><div>'+dotField+'</div></div><div style="display:flex;flex-wrap:wrap">'+contents+'</div></section>';
+  check('Russian Dot compact and wide layouts target same accessible action without a form', () => {
+    for (const width of [320,1200]) {
+      markup(dot(button('Добавить файлы и другое')+mic+send,width));
+      eq(run('probe'),'idle'); eq(run('start'),'started'); eq(log,['Диктовать']);
+    }
+  });
+  check('English Dot editor placeholder and button title provide positive semantics', () => {
+    markup('<section><textarea placeholder="Message"></textarea><div><button type="button" title="Dictate" data-testid="audio-button"></button>'+button('Send','disabled')+'</div></section>');
+    eq(run('start'),'started'); eq(log,['audio-button']);
+  });
+  check('Dot finish requires an explicit draft confirmation and never the Send sentinel', () => {
+    markup(dot(button('Подтвердить диктовку','data-testid="audio-control"')+button('Отменить диктовку')+send));
+    eq(run('probe'),'recording'); eq(run('stop'),'stopped'); eq(log,['Подтвердить диктовку']);
+    markup(dot(button('Отправить')+button('Отменить диктовку')));
+    eq(run('probe'),'recording'); eq(run('stop'),'unavailable'); eq(log,[]);
+  });
+  check('Dot fallback refuses unknown or contradictory controls, missing sentinels and conflicting composers', () => {
+    markup(dot(mic)); eq(run('start'),'unavailable'); eq(log,[]);
+    markup(dot(send+button('Диктовать', 'data-testid="send-message"'))); eq(run('start'),'unavailable'); eq(log,[]);
+    markup(dot(send+button('Диктовать', 'data-testid="voice-mode"'))); eq(run('start'),'unavailable'); eq(log,[]);
+    markup(dot(send+button('Начать звонок','data-testid="dictate-button"'))); eq(run('start'),'unavailable'); eq(log,[]);
+    markup(dot(mic+send+send)); eq(run('start'),'ambiguous'); eq(log,[]);
+    markup(dot(mic+send)+dot(mic+send)); eq(run('start'),'ambiguous'); eq(log,[]);
+    markup('<main><article>'+dot(mic+send)+'</article></main>'); eq(run('start'),'unavailable'); eq(log,[]);
+  });
+  check('Dot fallback ignores unrelated controls beyond nearest composer', () => {
+    markup('<main>'+dot(mic+send)+button('Диктовать')+'</main>');
+    eq(run('start'),'started'); eq(log,['Диктовать']);
+  });
+  check('active Dot composer without editor or Send requires explicit confirm and cancel pair', () => {
+    for (const label of ['Submit dictation','Confirm dictation','Завершить диктовку','Подтвердить диктовку','Транскрибировать']) {
+      markup('<section><div>'+button(label,'data-testid="audio-finish-near-mic"')+cancel+'</div></section>');
+      eq(run('probe'),'recording'); eq(run('stop'),'stopped'); eq(log,[label]);
+    }
+    markup('<section>'+finish+'</section>'); eq(run('stop'),'unavailable'); eq(log,[]);
+    markup('<main><button id="outside">chat control</button><section>'+finish+cancel+'</section></main>');
+    Object.defineProperty(document.getElementById('outside'),'textContent',{get(){throw Error('unrelated text read');}});
+    eq(run('stop'),'stopped'); eq(log,['Submit dictation']);
+    markup(dot(button('Транскрибировать')+send)); eq(run('stop'),'unavailable'); eq(log,[]);
+    markup('<section>'+button('Send dictated message')+cancel+'</section>'); eq(run('stop'),'unavailable'); eq(log,[]);
+    markup('<section>'+finish+cancel+button('Start Voice')+'</section>'); eq(run('stop'),'ambiguous'); eq(log,[]);
+    markup('<section>'+finish+cancel+send+'</section>'); eq(run('stop'),'ambiguous'); eq(log,[]);
+    markup('<section>'+finish+cancel+'</section><section>'+finish+cancel+'</section>'); eq(run('stop'),'ambiguous'); eq(log,[]);
+  });
+  check('conflicting explicit accessibility metadata blocks clicks despite ARIA precedence', () => {
+    markup(compose(button('Dictate','title="Send"'))); eq(run('start'),'unavailable'); eq(log,[]);
+    markup(dot(button('Диктовать','title="Отправить"')+send)); eq(run('start'),'unavailable'); eq(log,[]);
+    markup(dot('<button type="button" aria-label="Dictate">Start Voice</button>'+send)); eq(run('start'),'unavailable'); eq(log,[]);
+    markup(compose(button('Dictate','title="Confirm dictation"'))); eq(run('start'),'unavailable'); eq(log,[]);
+    markup(dot(button('Диктовать','title="Начать диктовку"')+send)); eq(run('start'),'started'); eq(log,['Диктовать']);
+    markup(dot(mic+button('Отправить','title="Dictate"'))); eq(run('start'),'unavailable'); eq(log,[]);
+  });
+  check('every fallback finish requires an independent active-state companion', () => {
+    for (const label of ['Submit dictation','Confirm dictation','Подтвердить диктовку','Завершить диктовку']) {
+      markup(dot(button(label)+send)); eq(run('probe'),'unavailable'); eq(run('stop'),'unavailable'); eq(log,[]);
+      markup(dot(button(label)+cancel+send)); eq(run('stop'),'stopped'); eq(log,[label]);
+    }
+    markup(compose(finish)); eq(run('stop'),'stopped'); eq(log,['Submit dictation']);
+  });
   check('unknown action and click failure do not retry', () => {
     markup(compose(start)); eq(run('toggle'), 'unavailable'); eq(log, []);
     let n = 0; root.querySelector('button').click = () => { n++; throw Error('fixture'); };
@@ -169,7 +232,7 @@ test('dictation adapter in offline Chromium', { timeout: 60000 }, async t => {
     const result = /<pre id="result">([^<]+)<\/pre>/.exec(proc.stdout);
     assert.ok(result, 'Fixture did not finish in the isolated browser');
     const cases = JSON.parse(decodeURIComponent(result[1]));
-    assert.ok(cases.length >= 20);
+    assert.ok(cases.length >= 28);
     for (const c of cases) await t.test(c.name, () => assert.equal(c.ok, true, c.error));
   } finally {
     // Only the fresh mkdtemp directory (not the OS temp root or an existing browser profile).

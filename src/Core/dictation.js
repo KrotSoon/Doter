@@ -9,7 +9,7 @@
 
     const labels = {
       start: ['Dictate', 'Dictate button', 'Start dictation', 'Диктовать', 'Начать диктовку', 'Кнопка диктовки'],
-      finish: ['Submit dictation', 'Confirm dictation', 'Transcribe dictation', 'Подтвердить диктовку', 'Расшифровать диктовку'],
+      finish: ['Submit dictation', 'Confirm dictation', 'Transcribe dictation', 'Подтвердить диктовку', 'Завершить диктовку', 'Транскрибировать диктовку', 'Расшифровать диктовку'],
       // These indicate an active capture, but might discard it; never click them.
       active: ['Cancel dictation', 'Stop dictation', 'Отменить диктовку', 'Остановить диктовку']
     };
@@ -26,36 +26,127 @@
       const style = getComputedStyle(el);
       return style.display !== 'none' && style.visibility === 'visible';
     }
+    const excluded = 'article,[data-message-id],[role="dialog"],[role="alertdialog"],dialog,nav,[role="navigation"],aside';
+    const allowed = el => visible(el) && !el.closest(excluded);
+    const attr = (el, name) => (el.getAttribute(name) || '').trim();
+    // The Dot composer need not be the regular ChatGPT editing form. Use its accessible
+    // names, never its position, classes or the message being composed.
+    function name(b) {
+      const explicit = attr(b,'aria-label');
+      if (explicit) return explicit;
+      if (attr(b,'aria-labelledby')) {
+        const label = document.getElementById(attr(b,'aria-labelledby'));
+        // A local text label, not a reference into the chat or the draft.
+        return label && b.contains(label) ? (label.textContent || '').trim() : '';
+      }
+      return attr(b,'title') || (b.textContent || '').trim();
+    }
+    const buttonSelector = 'button,[role="button"]';
+    const buttons = el => [...el.querySelectorAll(buttonSelector)].filter(b =>
+      allowed(b) && (b.tagName === 'BUTTON' || ['DIV','SPAN'].includes(b.tagName)) && !b.closest('a[href]'));
+    const sendNames = ['Send','Send prompt','Send message','Отправить','Отправить сообщение'];
+    const sendSentinel = b => sendNames.includes(name(b)) && !metadataNames(b).some(value => dictationRole(value,true) || (unsafeNames.includes(value) && !sendNames.includes(value)));
+    const dangerousId = /send|submit|voice|live|call|generation|отправ|голос|звон/i;
+    const unsafeNames = [...sendNames,'Send dictated message','Transcribe and send',
+      'Start Voice','Start Voice Mode','Voice mode','Voice','Start call','End call','Stop generating','Остановить генерацию',
+      'Начать звонок','Завершить звонок','Голосовой режим','Начать голосовой режим',
+      'Отправить продиктованное сообщение','Расшифровать и отправить'];
+    function metadataNames(b) {
+      const explicit=[attr(b,'aria-label'),attr(b,'title'),(b.textContent||'').trim()];
+      const labelledBy=attr(b,'aria-labelledby');
+      const linked=labelledBy&&document.getElementById(labelledBy);
+      if (linked && b.contains(linked)) explicit.push((linked.textContent||'').trim());
+      return explicit.filter(Boolean);
+    }
+    const dictationRole = (label,dot) => kind(label,labels) ||
+      (dot && label==='Транскрибировать' ? 'finish' : undefined);
+    function controlRole(b, dot) {
+      const label = name(b), id = attr(b,'data-testid');
+      const byLabel = dictationRole(label,dot);
+      const byId = kind(id, ids);
+      const expected=byLabel||byId;
+      // Do not trust ARIA precedence over contradictory semantic title or button text.
+      if (metadataNames(b).some(value => unsafeNames.includes(value) ||
+        (dictationRole(value,true) && dictationRole(value,true)!==expected))) return null;
+      // Known contradictory identifiers are refused even if the display label looks right.
+      // Dot-specific fallback accepts a previously unknown *neutral* testid only with an
+      // exact positive label and an independently recognized Send button in the same composer.
+      const iconOnly = !dot && byId && !attr(b,'aria-label') && !attr(b,'aria-labelledby') && !attr(b,'title') && /^[^\p{L}\p{N}]+$/u.test(label);
+      if ((label && !byLabel && !iconOnly) || (byLabel && byId && byLabel !== byId)) return null;
+      if (id && !byId && (!dot || !byLabel || dangerousId.test(id))) return null;
+      if (b.classList.contains('composer-submit-btn') || b.hasAttribute('formaction') ||
+          dangerousId.test(attr(b,'id'))) return null;
+      return byLabel || (!dot && byId) || null;
+    }
     if ([...document.querySelectorAll('dialog[open],[aria-modal="true"]')].some(visible)) return 'unavailable';
     const roots = [...document.querySelectorAll('form,[data-testid="composer"],[data-type="unified-composer"]')]
-      .filter(el => visible(el) && !el.closest('article,[data-message-id],[role="dialog"]') &&
-        (el.getAttribute('data-testid') === 'composer' || el.getAttribute('data-type') === 'unified-composer' ||
+      .filter(el => allowed(el) &&
+        (attr(el,'data-testid') === 'composer' || attr(el,'data-type') === 'unified-composer' ||
          el.hasAttribute('data-chatgpt-composer') || el.querySelector('#prompt-textarea,[data-testid="prompt-textarea"]')));
-    // A named composer inside its containing form is one composer; independent roots are ambiguous.
-    const composers = roots.filter(el => !roots.some(other => other !== el && el.contains(other)));
+    const fieldNames = ['Message','Сообщение'];
+    const namedFields = [...document.querySelectorAll('textarea,input[type="text"],[role="textbox"],[contenteditable="true"]')]
+      .filter(el => !el.closest(excluded) && el.isConnected &&
+        (['aria-label','aria-placeholder','placeholder','data-placeholder','title'].some(a => fieldNames.includes(attr(el,a))) ||
+         (el.labels && [...el.labels].some(label=>!label.closest(excluded) && fieldNames.includes((label.textContent||'').trim())))));
+    const fields = namedFields.filter(el => !namedFields.some(other => other !== el && el.contains(other)));
+    const dotRoots = new Map();
+    for (const field of fields) {
+      // Nearest compact ancestor containing the editor, Send sentinel and dictation controls.
+      // Stop before crossing the main/page container or absorbing a transcript.
+      for (let el=field.parentElement, depth=0; el && depth<10; el=el.parentElement, depth++) {
+        if (el === document.body || el === document.documentElement || el.matches('main,[role="main"]') ||
+            el.closest(excluded) || el.querySelector(excluded)) break;
+        if (!allowed(el)) continue;
+        const bs = buttons(el), sentinels = bs.filter(sendSentinel);
+        const roles = bs.map(b => controlRole(b,true));
+        if (!sentinels.length || !roles.some(Boolean)) continue;
+        if (sentinels.length !== 1 || fields.filter(f => el.contains(f) && visible(f)).length > 1) return 'ambiguous';
+        // The text field can remain in DOM, hidden, while the dictation waveform is visible.
+        if (!visible(field) && !roles.includes('finish') && !roles.includes('active')) continue;
+        dotRoots.set(el,true);
+        break;
+      }
+    }
+    // Dot may replace the whole editor/Send row with dictation controls during capture.
+    // In that state accept a unique compact group with BOTH a specific transcription
+    // confirmation and a distinct explicit dictation cancel/stop control. No generic "Send".
+    const knownRoots = [...roots,...dotRoots.keys()];
+    const finishNames=[...labels.finish,'Транскрибировать'];
+    for (const finish of buttons(document).filter(b => finishNames.includes(attr(b,'aria-label')) ||
+      finishNames.includes(attr(b,'title'))).filter(b=>controlRole(b,true)==='finish')) {
+      if (knownRoots.some(el => el.contains(finish))) continue;
+      for (let el=finish.parentElement, depth=0; el && depth<8; el=el.parentElement, depth++) {
+        if (el === document.body || el === document.documentElement || el.matches('main,[role="main"]') ||
+            el.closest(excluded) || el.querySelector(excluded)) break;
+        if (!allowed(el)) continue;
+        const bs=buttons(el), roles=bs.map(b => controlRole(b,true));
+        if (!roles.includes('active')) continue;
+        const conflicting = bs.some(b => unsafeNames.includes(name(b)) ||
+          (!controlRole(b,true) && dangerousId.test(attr(b,'data-testid')+' '+attr(b,'id'))));
+        if (conflicting || roles.includes('start') || roles.filter(r=>r==='finish').length !== 1) return 'ambiguous';
+        dotRoots.set(el,true);
+        break;
+      }
+    }
+    const allRoots = [...new Set([...roots,...dotRoots.keys()])];
+    // Nested roots represent one composer; independent roots are ambiguous.
+    const composers = allRoots.filter(el => !allRoots.some(other => other !== el && el.contains(other)));
     if (composers.length !== 1) return composers.length ? 'ambiguous' : 'unavailable';
-
+    const dot = dotRoots.has(composers[0]);
     const controls = [];
-    for (const b of composers[0].querySelectorAll('button')) {
-      if (!visible(b) || b.closest('article,[data-message-id],[role="dialog"]')) continue;
-      const label = (b.getAttribute('aria-label') || '').trim();
-      const id = (b.getAttribute('data-testid') || '').trim();
-      const byLabel = kind(label, labels), byId = kind(id, ids);
-      // If both identifiers exist they must agree. E.g. a send-button carrying a stale dictation
-      // label, or a dictate-button now labelled "Transcribe and send", must not be used.
-      if ((label && !byLabel) || (id && !byId) || (byLabel && byId && byLabel !== byId)) continue;
-      const role = byLabel || byId;
-      if (!role || b.classList.contains('composer-submit-btn') || b.hasAttribute('formaction')) continue;
-      controls.push({ b, role });
+    for (const b of buttons(composers[0])) {
+      const role = controlRole(b,dot);
+      if (role) controls.push({ b, role });
     }
     const starts = controls.filter(c => c.role === 'start');
     const finishes = controls.filter(c => c.role === 'finish');
     const active = controls.some(c => c.role !== 'start');
     if ((starts.length && active) || starts.length > 1 || finishes.length > 1) return 'ambiguous';
     if (!starts.length && !active) return 'unavailable';
+    if (dot && finishes.length && !controls.some(c=>c.role==='active')) return 'unavailable';
     // Browsers default an untyped form button to submit. Never dispatch such a click.
     const enabled = b => !b.matches(':disabled') && !b.closest('[aria-disabled="true"],[aria-busy="true"]') &&
-      (b.type === 'button' || (!b.form && !b.hasAttribute('type')));
+      (b.tagName === 'BUTTON' ? (b.type === 'button' || (!b.form && !b.hasAttribute('type'))) : !b.hasAttribute('type'));
     if (action === 'probe') return active ? 'recording' : (enabled(starts[0].b) ? 'idle' : 'unavailable');
     const c = action === 'start' && !active ? starts[0] : action === 'stop' && active ? finishes[0] : null;
     if (!c || !enabled(c.b) || !visible(c.b)) return 'unavailable';

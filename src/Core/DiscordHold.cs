@@ -38,6 +38,8 @@ internal sealed class DiscordHold : IDictationHold {
  }
  internal static bool Allowed(int k){return k>=(int)Keys.F13 && k<=(int)Keys.F24;}
  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int k);
+ [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+ [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
  [DllImport("user32.dll",SetLastError=true)] static extern uint SendInput(uint count,INPUT[] data,int size);
  [StructLayout(LayoutKind.Sequential)] struct INPUT{public uint type;public UNION value;}
  [StructLayout(LayoutKind.Explicit)] struct UNION{
@@ -47,14 +49,65 @@ internal sealed class DiscordHold : IDictationHold {
  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT{public int x,y;public uint data,flags,time;public UIntPtr extra;}
  static bool Send(int key,bool up){
   if(!Allowed(key))return false;
-  var input=new INPUT{type=1,value=new UNION{keyboard=new KEYBDINPUT{vk=(ushort)key,flags=up?2u:0u}}};
-  return SendInput(1,new[]{input},Marshal.SizeOf(typeof(INPUT)))==1;
+  return SendInput(1,new[]{KeyInput(key,up)},Marshal.SizeOf(typeof(INPUT)))==1;
+ }
+ static INPUT KeyInput(int key,bool up){
+  return new INPUT{type=1,value=new UNION{keyboard=new KEYBDINPUT{vk=(ushort)key,flags=up?2u:0u}}};
+ }
+ static uint PulsePair(int key){
+  if(!Allowed(key))return 0;
+  // A single SendInput array puts both events in the input stream in order.
+  // Don't leave the key down across a timer tick or depend on the form staying open.
+  return SendInput(2,new[]{KeyInput(key,false),KeyInput(key,true)},Marshal.SizeOf(typeof(INPUT)));
+ }
+ internal enum BindResult { Sent, InvalidKey, WrongApp, KeysHeld, Failed, PartialReleased, ReleaseUnconfirmed, Expired }
+ static readonly string[] DiscordNames={"Discord","DiscordPTB","DiscordCanary","DiscordDevelopment"};
+ internal static bool IsDiscordInstall(string processName,string executable,string localAppData){
+  try{
+   if(String.IsNullOrEmpty(executable)||String.IsNullOrEmpty(localAppData))return false;
+   string name=Array.Find(DiscordNames,x=>String.Equals(x,processName,StringComparison.OrdinalIgnoreCase));
+   if(name==null)return false;
+   string root=Path.GetFullPath(Path.Combine(localAppData,name));
+   var file=new FileInfo(Path.GetFullPath(executable));
+   return String.Equals(file.Name,name+".exe",StringComparison.OrdinalIgnoreCase)
+    && file.Directory!=null && file.Directory.Parent!=null
+    && System.Text.RegularExpressions.Regex.IsMatch(file.Directory.Name,@"\Aapp-\d+(?:\.\d+){1,3}\z",System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+    && String.Equals(file.Directory.Parent.FullName,root,StringComparison.OrdinalIgnoreCase);
+  }catch{return false;}
+ }
+ static bool DiscordForeground(){
+  try{
+   IntPtr window=GetForegroundWindow();uint pid;
+   if(window==IntPtr.Zero||GetWindowThreadProcessId(window,out pid)==0||pid==0)return false;
+   using(var self=Process.GetCurrentProcess())using(var proc=Process.GetProcessById((int)pid)){
+    if(proc.SessionId!=self.SessionId||!IsDiscordInstall(proc.ProcessName,proc.MainModule.FileName,Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)))return false;
+    return window==GetForegroundWindow();
+   }
+  }catch{return false;}
+ }
+ internal static BindResult BindKey(int key,long elapsedMs){
+  return RunBind(key,elapsedMs,DiscordForeground,Down,ModifiersDown,PulsePair,Send);
+ }
+ // Synthetic test seam. Foreground and physical keys are rechecked just before
+ // dispatch. No retry of the pair: a partial acceptance may own one keydown.
+ internal static BindResult RunBind(int key,long elapsedMs,Func<bool> foreground,Func<int,bool> held,Func<bool> modifiers,Func<int,uint> pair,Func<int,bool,bool> send){
+  if(!Allowed(key))return BindResult.InvalidKey;
+  if(elapsedMs<10000||elapsedMs>10750)return BindResult.Expired;
+  if(!foreground())return BindResult.WrongApp;
+  if(modifiers()||held(key))return BindResult.KeysHeld;
+  if(!foreground())return BindResult.WrongApp;
+  if(modifiers()||held(key))return BindResult.KeysHeld;
+  uint accepted=pair(key);
+  if(accepted==2)return BindResult.Sent;
+  if(accepted==0)return BindResult.Failed;
+  for(int i=0;i<5;i++){if(send(key,true))return BindResult.PartialReleased;Thread.Sleep(10);}
+  return BindResult.ReleaseUnconfirmed;
  }
  static bool Down(int key){return (GetAsyncKeyState(key)&0x8000)!=0;}
  internal static bool ModifiersDown(){return Down(0x10)||Down(0x11)||Down(0x12)||Down(0x5B)||Down(0x5C);}
  static bool DiscordRunning(){
   int session;using(var self=Process.GetCurrentProcess())session=self.SessionId;
-  foreach(string name in new[]{"Discord","DiscordPTB","DiscordCanary","DiscordDevelopment"}){
+  foreach(string name in DiscordNames){
    bool found=false;foreach(var p in Process.GetProcessesByName(name)){using(p){try{if(p.SessionId==session)found=true;}catch{}}}
    if(found)return true;
   }

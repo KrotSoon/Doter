@@ -33,6 +33,7 @@ internal sealed class DictationSettings {
  internal static string L(string en,string ru){return PortableConfig.Text(en,ru);}
  internal static DictationSettings Edit(IWin32Window owner,DictationSettings original,Func<DictationSettings,string> apply){
   var value=(DictationSettings)original.MemberwiseClone();
+  using(var bindTimer=new Timer{Interval=80})
   using(var f=new Form{Text=L("Dictation and Discord","Диктовка и Discord"),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,AutoScaleMode=AutoScaleMode.Dpi,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Font=new Font("Segoe UI",10)}){
    var rows=new TableLayoutPanel{AutoSize=true,ColumnCount=1,Padding=new Padding(16),Dock=DockStyle.Fill};
    var on=new CheckBox{AutoSize=true,Checked=value.Enabled,Text=L("Enable the global dictation shortcut","Включить глобальную клавишу диктовки")};
@@ -42,12 +43,55 @@ internal sealed class DictationSettings {
    var list=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=120,AccessibleName=L("Discord key","Клавиша Discord")};
    for(int i=13;i<=24;i++)list.Items.Add("F"+i);
    list.SelectedIndex=value.MuteKey-(int)Keys.F13;
-   var note=new Label{AutoSize=true,MaximumSize=new Size(425,0),Text=L("Discord Desktop: use Voice Activity and assign the same key to Push to Mute (not Toggle Mute). Close Discord's keybind settings before testing. Doter cannot verify Discord received the key.","В Discord для ПК включи «Активация по голосу» и привяжи ту же клавишу к Push to Mute (не переключению микрофона). Перед проверкой закрой настройки биндов Discord. Doter не видит, принял ли Discord клавишу.")};
+   var bind=new Button{AutoSize=true,Text=L("Set up Discord…","Настроить Discord…")};
+   var advanced=new CheckBox{AutoSize=true,Text=L("Advanced: choose the key","Дополнительно: выбрать клавишу")};
+   list.Visible=false;advanced.CheckedChanged+=(s,e)=>{list.Visible=advanced.Checked;};
+   var keyRow=new FlowLayoutPanel{AutoSize=true,FlowDirection=FlowDirection.LeftToRight,WrapContents=false};
+   keyRow.Controls.Add(bind);keyRow.Controls.Add(advanced);keyRow.Controls.Add(list);
+   var bindStatus=new Label{AutoSize=true,MaximumSize=new Size(425,0)};
+   var bindClock=new System.Diagnostics.Stopwatch(); bool binding=false;int armedKey=0;
+   var note=new Label{AutoSize=true,MaximumSize=new Size(425,0),Text=L("Discord Desktop: use Voice Activity and Push to Mute (not Toggle Mute). Once the binding is set, close the Discord keybind settings before testing. Doter cannot verify Discord received the key.","В Discord для ПК включи «Активация по голосу» и привяжи ту же клавишу к Push to Mute (не переключению микрофона). Перед проверкой закрой настройки биндов Discord. Doter не видит, принял ли Discord клавишу.")};
    var error=new Label{AutoSize=true,MaximumSize=new Size(425,0),ForeColor=Color.Firebrick};bool capture=false;
    var buttons=new FlowLayoutPanel{AutoSize=true,FlowDirection=FlowDirection.LeftToRight};
    var save=new Button{AutoSize=true,Text=L("Save","Сохранить")};
    var cancel=new Button{AutoSize=true,Text=L("Cancel","Отмена"),DialogResult=DialogResult.Cancel};
-   Action sync=()=>{key.Enabled=on.Checked;mute.Enabled=on.Checked;list.Enabled=on.Checked&&mute.Checked;};
+   Action sync=()=>{
+    on.Enabled=!binding;key.Enabled=on.Checked&&!binding;mute.Enabled=on.Checked&&!binding;
+    list.Enabled=advanced.Enabled=on.Checked&&mute.Checked&&!binding;bind.Enabled=on.Checked&&mute.Checked;save.Enabled=!binding;
+    bind.Text=binding?L("Cancel binding","Отменить назначение"):L("Set up Discord…","Настроить Discord…");
+   };
+   Action endBind=()=>{bindTimer.Stop();bindClock.Stop();binding=false;sync();};
+   bind.Click+=(s,e)=>{
+    if(binding){endBind();bindStatus.Text=L("Binding cancelled; no key sent.","Назначение отменено, клавиша не отправлена.");return;}
+    if(list.SelectedIndex<0)return;
+    int selected=(int)Keys.F13+list.SelectedIndex;
+    if(selected==value.Key||(original.Enabled&&selected==original.Key)){
+     bindStatus.Text=L("Choose a key different from the current and new dictation shortcuts.","Выбери клавишу, отличную от старого и нового сочетания диктовки.");return;
+    }
+    string message=L("Open Discord Desktop → User Settings → Keybinds and add a Push to Mute action (not Toggle Mute). After pressing OK, you'll have 10 seconds to switch to Discord and click Record Keybind. Doter sends one press of the selected key only if a supported Discord desktop window is foreground and no modifiers or that key are already held. Then return here and save.\r\n\r\nStart the countdown?",
+     "Открой Discord для ПК → Настройки пользователя → Горячие клавиши и добавь действие Push to Mute (не переключение микрофона). После нажатия OK будет 10 секунд, чтобы перейти в Discord и нажать «Записать сочетание». Doter отправит одно нажатие выбранной клавиши, только если открыто активное окно Discord для ПК и не зажаты модификаторы или эта клавиша. Затем вернись сюда и сохрани настройки.\r\n\r\nНачать отсчёт?");
+    if(MessageBox.Show(f,message, L("Set up Discord","Настроить Discord"),MessageBoxButtons.OKCancel,MessageBoxIcon.Information,MessageBoxDefaultButton.Button2)!=DialogResult.OK)return;
+    armedKey=selected;binding=true;sync();bindClock.Restart();
+    bindStatus.Text=L("10 s: switch to Discord and start recording the keybind.","10 с: перейди в Discord и включи запись сочетания.");bindTimer.Start();
+   };
+   bindTimer.Tick+=(s,e)=>{
+    if(!binding||f.IsDisposed||f.Disposing){endBind();return;}
+    long ms=bindClock.ElapsedMilliseconds;
+    if(ms<10000){int left=(int)((10000-ms+999)/1000);bindStatus.Text=left+L(" s: switch to Discord and start recording the keybind."," с: перейди в Discord и включи запись сочетания.");return;}
+    // Consume this explicit request before dispatch. The timer never retries.
+    endBind();DiscordHold.BindResult result;
+    try{result=DiscordHold.BindKey(armedKey,ms);}catch{result=DiscordHold.BindResult.Failed;}
+    switch(result){
+     case DiscordHold.BindResult.Sent:bindStatus.Text=L("Key sent. Check that Discord recorded ","Клавиша отправлена. Проверь, что Discord записал ")+(Keys)armedKey+L(", then save here.",", затем сохрани настройки здесь.");break;
+     case DiscordHold.BindResult.WrongApp:bindStatus.Text=L("Cancelled: a supported Discord window was not in the foreground.","Отменено: активное окно не принадлежит поддерживаемой версии Discord.");break;
+     case DiscordHold.BindResult.KeysHeld:bindStatus.Text=L("Cancelled: release the keys and start again.","Отменено: отпусти клавиши и начни заново.");break;
+     case DiscordHold.BindResult.ReleaseUnconfirmed:bindStatus.Text=L("The key release could not be confirmed. Check Discord before retrying.","Отпускание клавиши не подтверждено. Проверь Discord перед повторной попыткой.");break;
+     case DiscordHold.BindResult.PartialReleased:bindStatus.Text=L("The key press was only partly accepted; a release was sent. Check Discord.","Нажатие принято частично; отпускание отправлено. Проверь Discord.");break;
+     case DiscordHold.BindResult.Expired:bindStatus.Text=L("Countdown expired while Doter was busy. No key sent.","Отсчёт истёк, пока Doter был занят. Клавиша не отправлена.");break;
+     default:bindStatus.Text=L("Windows did not accept the key. Check Discord and try again.","Windows не приняла клавишу. Проверь Discord и повтори попытку.");break;
+    }
+   };
+   f.FormClosing+=(s,e)=>{if(binding)endBind();};
    key.Click+=(s,e)=>{capture=true;key.Text=L("Press a shortcut…","Нажми сочетание…");error.Text="";};
    key.Leave+=(s,e)=>{capture=false;key.Text=value.Chord();};
    f.KeyPreview=true;f.KeyDown+=(s,e)=>{
@@ -64,7 +108,7 @@ internal sealed class DictationSettings {
     if(!value.Valid()){error.Text=L("Choose different keys for dictation and Discord.","Для диктовки и Discord нужны разные клавиши.");return;}
     string err=apply(value);if(!String.IsNullOrEmpty(err)){error.Text=err;return;}f.DialogResult=DialogResult.OK;};
    buttons.Controls.Add(save);buttons.Controls.Add(cancel);
-   foreach(Control c in new Control[]{on,key,help,mute,list,note,error,buttons}){c.Margin=new Padding(3,5,3,5);rows.Controls.Add(c);}
+   foreach(Control c in new Control[]{on,key,help,mute,keyRow,bindStatus,note,error,buttons}){c.Margin=new Padding(3,5,3,5);rows.Controls.Add(c);}
    f.Controls.Add(rows);f.CancelButton=cancel;return f.ShowDialog(owner)==DialogResult.OK?value:original;
   }
  }

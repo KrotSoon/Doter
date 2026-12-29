@@ -76,6 +76,32 @@ class DictationTests {
   result=DiscordHold.RunLease(new StringReader("HOLD\n"),new StringWriter(),(int)Keys.A,()=>true,k=>false,()=>false,send,20,1000);
   Expect(result!=0&&edges.Count==0,"helper rejects arbitrary keys");
  }
+ static void Binding(){
+  int key=(int)Keys.F13, pairs=0, releases=0;
+  Func<int,uint> pair=k=>{pairs++;return 2;};
+  Func<int,bool,bool> release=(k,up)=>{Expect(k==key&&up,"partial recovery only requests keyup of its owned key");releases++;return true;};
+  var sent=DiscordHold.RunBind(key,10000,()=>true,k=>false,()=>false,pair,release);
+  Expect(sent==DiscordHold.BindResult.Sent&&pairs==1&&releases==0,"binding sends one atomic down/up pair");
+  pairs=0;
+  Expect(DiscordHold.RunBind(key,10000,()=>false,k=>false,()=>false,pair,release)==DiscordHold.BindResult.WrongApp&&pairs==0,"binding refuses non-Discord foreground");
+  int focusChecks=0;
+  Expect(DiscordHold.RunBind(key,10000,()=>++focusChecks==1,k=>false,()=>false,pair,release)==DiscordHold.BindResult.WrongApp&&pairs==0,"binding rechecks foreground immediately before dispatch");
+  Expect(DiscordHold.RunBind(key,10000,()=>true,k=>true,()=>false,pair,release)==DiscordHold.BindResult.KeysHeld&&pairs==0,"binding refuses existing keydown");
+  Expect(DiscordHold.RunBind(key,10000,()=>true,k=>false,()=>true,pair,release)==DiscordHold.BindResult.KeysHeld&&pairs==0,"binding refuses modifiers");
+  Expect(DiscordHold.RunBind(key,9999,()=>true,k=>false,()=>false,pair,release)==DiscordHold.BindResult.Expired&&pairs==0,"binding refuses early dispatch");
+  Expect(DiscordHold.RunBind(key,10751,()=>true,k=>false,()=>false,pair,release)==DiscordHold.BindResult.Expired&&pairs==0,"binding refuses stale countdown");
+  Expect(DiscordHold.RunBind((int)Keys.A,10000,()=>true,k=>false,()=>false,pair,release)==DiscordHold.BindResult.InvalidKey&&pairs==0,"binding never injects ordinary typing keys");
+  Expect(DiscordHold.RunBind(key,10000,()=>true,k=>false,()=>false,k=>0,release)==DiscordHold.BindResult.Failed&&releases==0,"rejected keydown cannot cause keyup");
+  Expect(DiscordHold.RunBind(key,10000,()=>true,k=>false,()=>false,k=>1,release)==DiscordHold.BindResult.PartialReleased&&releases==1,"partial pair releases once and never replays keydown");
+  int attempts=0;
+  Expect(DiscordHold.RunBind(key,10000,()=>true,k=>false,()=>false,k=>1,(k,up)=>{attempts++;return false;})==DiscordHold.BindResult.ReleaseUnconfirmed&&attempts==5,"partial release retry is bounded");
+  string local=@"C:\fixture\Local";
+  Expect(DiscordHold.IsDiscordInstall("Discord",@"C:\fixture\Local\Discord\app-1.0.9000\Discord.exe",local),"standard installed Discord path accepted");
+  Expect(DiscordHold.IsDiscordInstall("discordptb",@"C:\fixture\Local\DiscordPTB\app-1.0.1\DiscordPTB.exe",local),"standard PTB installation accepted");
+  Expect(!DiscordHold.IsDiscordInstall("Discord",@"C:\fixture\Local\Discord-other\app-1.0.1\Discord.exe",local),"unrelated process executable rejected");
+  Expect(!DiscordHold.IsDiscordInstall("Chrome",@"C:\fixture\Local\Discord\app-1.0.1\Discord.exe",local),"browser is never a Discord Desktop target");
+  Expect(!DiscordHold.IsDiscordInstall("Discord",@"C:\fixture\Local\Discord\app-evil\Discord.exe",local),"arbitrary path not recognized as installed Discord");
+ }
  static void Settings(string path){
   var s=DictationSettings.Load(path);
   Expect(!s.Enabled&&!s.Discord&&s.Valid(),"preferences opt out by default");s.Enabled=true;s.Discord=true;
@@ -86,7 +112,7 @@ class DictationTests {
   File.WriteAllText(path,"{broken");s=DictationSettings.Load(path);Expect(!s.Enabled&&!s.Discord,"corrupt file falls back to disabled");
  }
  static int Main(string[] args){
-  try{Sessions().GetAwaiter().GetResult();Helpers();Settings(args[0]);Console.WriteLine(count+" native assertions passed");return 0;}
+  try{Sessions().GetAwaiter().GetResult();Helpers();Binding();Settings(args[0]);Console.WriteLine(count+" native assertions passed");return 0;}
   catch(Exception e){Console.Error.WriteLine(e);return 1;}
  }
 }

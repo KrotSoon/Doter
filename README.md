@@ -28,9 +28,14 @@ permission prompt in Doter if required. Grant and test microphone access manuall
 
 **Optional Discord mute** is off by default. In Discord Desktop, select **Voice Activity**
 and configure [Push to Mute](https://support.discord.com/hc/en-us/articles/217083547-How-do-I-add-different-Keybinds)
-(not Toggle Mute). Assign the same dedicated **F13–F24** key in both applications; to
-record that key in Discord on a standard keyboard, temporarily map it to a programmable
-mouse or keyboard button. Close Discord keybind settings before testing. Reserve that
+(not Toggle Mute). In Doter, tick the Discord option and click **Set up Discord…**.
+After confirming, switch to Discord within 10 seconds and click Record Keybind for
+Push to Mute. Doter sends one press of the selected key only to a supported foreground
+Discord Desktop installation. It will not press the key if a modifier is held, the key
+is already down, the countdown is cancelled, or Discord is not foreground. Check the
+recorded key in Discord before saving Doter's settings; the default is F13, with F13-F24
+available under Advanced. You do not need a physical F13 key or a keyboard remap.
+Close Discord keybind settings before testing. Reserve that
 key for this purpose; don't physically hold it during dictation. Doter holds it only for
 dictation started by its own shortcut. The temporary hold expires if the host stops
 responding or exits; it does not change Discord settings or deliberately unmute anyone.
