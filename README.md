@@ -1,0 +1,47 @@
+# Doter for Windows
+
+An independent, unofficial desktop companion for your own ChatGPT Dot: a compact chat window, a floating animated pet, a small call panel, and optional usage indicators. This is a community project, not an OpenAI product. It does not provide free access to ChatGPT, a remote-control service, or a way around account limits.
+
+## Preview status
+
+This is an early Windows release. The native binaries, installer extraction/update self-test, route-isolation self-test and mascot tests pass. A fresh account sign-in, actual calls and notification recovery have not yet been exhaustively tested in the portable distribution. Report problems without sharing personal data.
+
+## Install
+
+1. Download the Windows x64 setup from the latest GitHub release. Compare its SHA-256 with the published checksum. The binary is not code-signed; review the source if you are unsure.
+2. Run the setup. It installs per-user to `%LOCALAPPDATA%\\DoterPortable` without administrator privileges. Microsoft Edge WebView2 Runtime and Windows .NET Framework 4.8 are required.
+3. On first launch, enter the URL of **your own Dot chat** (open your Dot in official ChatGPT and copy its URL). Sign in to your own account directly inside the WebView2 window. There is no shared session, cookie bundle, or password collection.
+4. Use the launcher shortcut to open or hide the window. To bind a Logitech mouse button, in Logi Options+ choose **Open application** and select `%LOCALAPPDATA%\\DoterPortable\\DoterLauncher.exe`. The app does not change Logitech settings automatically.
+5. Use the Doter menu → Pet to open the bundled neutral mascot, which works without extra assets. You may import your own authorized pet atlas with the documented `DoterPet.exe --import` command (see [Pet documentation](src/Pet/README.md)). No personal or third-party pet artwork is distributed.
+
+## What it does
+
+- A compact, freely resizable chat window with Windows minimize/restore transitions, pinning and theme adaptation.
+- A floating local animated pet, with quick access to chat, calls and Activity.
+- The separate call window shows the actual call-control card rather than a duplicate chat. If the site layout changes and the card cannot be identified, the degraded view exposes a stop/close control instead of conversation content.
+- Optional work/Codex usage meter: reads supported account rate-limit information using the installed Codex CLI's app-server after explicit opt-in. Only enable it if the local Codex account matches the Dot account. No model is invoked by a refresh. The native helper invokes only the installed signed official Codex CLI, without a shell or additional model call. If the required trusted CLI or quota data are unavailable, the meter shows unavailable/missing values rather than fabricated percentages.
+- Optional notification suppression for the official ChatGPT app while this chat window is open. This affects the app's banners/sound, not just one Dot, so it is off by default. The original settings are restored on minimize/exit.
+
+## Important: computer access
+
+**Doter is an interface, not a local computer-control connection.** For your Dot to keep working on your actual PC, leave the official ChatGPT Desktop app running in the background with the computer connection enabled. Hiding or minimizing its main window is fine; fully quitting the official application can disconnect the computer. Doter itself does not grant remote access or replace the official desktop client.
+
+## Privacy and limitations
+
+All account authentication belongs to the official ChatGPT page. WebView2 stores its own local sign-in state under the installing user's profile. The release includes no account credentials, chat transcripts, user's Dot IDs, private pet assets, or personal settings. The app applies presentation changes only to the configured Dot route. The site UI and CLI protocol may change; unsupported features may temporarily be unavailable. No telemetry service is added by Doter. The official ChatGPT and Codex services continue to have their own normal processing and terms.
+
+## Build from source
+
+Requirements: Windows x64, PowerShell, .NET Framework 4.8 developer tools, Visual Studio 2019 or 2022 Build Tools with Desktop development with C++ (for the small native launcher), and the official Microsoft WebView2 SDK package, pinned to 1.0.2903.40, restored with the official NuGet client before running the build. The build does not download and execute dependencies. Before building, restore the pinned SDK using the official NuGet client: `dotnet restore src/Core/WebView2Dependencies.csproj --source https://api.nuget.org/v3/index.json`. Once the package exists in the global cache, run `powershell -NoProfile -File scripts/build.ps1` from the repository. The build makes a fresh staging directory and produces a distribution ZIP and `DoterSetup.exe`.
+
+The project's own source files are separate from personal user data and official runtime dependencies. The Microsoft WebView2 SDK/runtime components retain their own licenses. The installer does not bundle WebView2's browser runtime itself.
+
+---
+
+## Для русскоязычных пользователей
+
+Doter — неофициальная оболочка для **своего** Дота в ChatGPT. Установите приложение, укажите ссылку на свой чат и войдите в свой аккаунт. Настройте удобную кнопку мыши в Logi Options+, выбрав `DoterLauncher.exe`. Плавающий питомец и компактное окно работают независимо от обычного окна ChatGPT.
+
+**Важно:** чтобы Дот мог управлять вашим ПК, официальное приложение ChatGPT Desktop должно оставаться запущенным в фоне, а подключение компьютера должно быть включено. Полностью закрывать процесс ChatGPT, рассчитывая на удалённую работу через Doter, не стоит.
+
+Данные авторизации, чужие чаты и личный вид питомца не входят в дистрибутив. Индикаторы лимитов показывают остаток, если доступна штатная информация Codex. Подавление уведомлений необязательно и по умолчанию выключено.

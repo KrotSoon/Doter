@@ -1,0 +1,454 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Automation;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+class MainWindow : Form {
+ static string Url { get { return PortableConfig.Url; } }
+ const string NameKey="Local\\DoterPortableV1";
+ readonly WebView2 view = new WebView2(); readonly Panel bar=new Panel(); readonly EventWaitHandle toggle; readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer(); bool pin=true,expanded=false,quit=false,auto=true,pending=false,ready=false; int hover=-1; Rectangle[] controls=new Rectangle[3]; ToolTip tooltip=new ToolTip(); ContextMenuStrip menu; ToolStripMenuItem autoItem; DateTime lastWatch=DateTime.MinValue; bool inspecting=false; int tickCount=0; DateTime lastTheme=DateTime.MinValue,lastUsageWidget=DateTime.MinValue,nextUsageRead=DateTime.MinValue,nextUsageHelper=DateTime.MinValue; bool usageSyncing=false; int usageHelperRunning=0; string usageWidgetStatus=""; DoterThemePalette palette=DoterThemePalette.Read(); string paletteJson=""; bool animating=false,rimPaintPending=false; Rectangle lockedRestoreBounds; DateTime restoreClampUntil=DateTime.MinValue; bool queuedToggle=false,queuedShow=false; long queuedTick,queuedInputId,nextAnimationInputId; AnimationPerf activeNativeCommand; static readonly object animationLogLock=new object();
+ RegisteredWaitHandle toggleWait,showWait; Rectangle normalBounds; ModernMenu popover; PetContext activityContext,voiceContext; bool voiceOpening=false; readonly bool prewarmMode; int resizeEdges=0; Point resizeStart; Rectangle resizeBounds; bool applyingBounds=false; Rectangle lastSavedBounds; DateTime lastBoundsChange=DateTime.MinValue; readonly EventWaitHandle showEvent=new EventWaitHandle(false,EventResetMode.AutoReset,NameKey+"Show"),voiceEvent=new EventWaitHandle(false,EventResetMode.AutoReset,NameKey+"Voice"),activityEvent=new EventWaitHandle(false,EventResetMode.AutoReset,NameKey+"Activity"); readonly EventWaitHandle exitEvent=new EventWaitHandle(false,EventResetMode.AutoReset,NameKey+"Exit");
+ [StructLayout(LayoutKind.Sequential)] struct R{public int L,T,Rt,B;}
+ [StructLayout(LayoutKind.Sequential)] struct MI{public int Size;public R Monitor,Work;public uint Flags;}
+ [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h,uint flags); [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr mon,ref MI info); [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out R rect); [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h,int id,out R rect,int n); [DllImport("user32.dll")] static extern bool ReleaseCapture(); [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h,int msg,IntPtr wp,IntPtr lp); [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h,int cmd); [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h); [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int ht,uint flags); [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string c,string n); [DllImport("user32.dll")] static extern bool SetProcessDPIAware(); [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,System.Text.StringBuilder text,int n); [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool SetProp(IntPtr h,string name,IntPtr p);
+ MainWindow(EventWaitHandle e,bool background){toggle=e;prewarmMode=background;if(background)Opacity=0;Text="Doter";Icon=File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Doter.ico"))?new Icon(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Doter.ico")):SystemIcons.Application;FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;MinimumSize=new Size(360,440);BackColor=palette.SurfaceColor;TopMost=true;DoubleBuffered=true;var area=Screen.FromPoint(Cursor.Position).WorkingArea;normalBounds=LoadBounds(new Rectangle(area.Right-480,area.Bottom-740,460,720));Bounds=normalBounds;lastSavedBounds=normalBounds;Padding=new Padding(6,4,6,6);bar.Height=30;bar.Dock=DockStyle.Top;bar.BackColor=BackColor;bar.Paint+=PaintBar;bar.MouseMove+=(s,a)=>{int i=Hit(a.Location);if(i!=hover){hover=i;bar.Cursor=i<0?Cursors.SizeAll:Cursors.Hand;tooltip.SetToolTip(bar,i==0?"Настройки":i==1?"Поверх других окон":i==2?"Скрыть окно":"");bar.Invalidate();}};bar.MouseLeave+=(s,a)=>{hover=-1;bar.Invalidate();};bar.MouseDown+=(s,a)=>{if(a.Button==MouseButtons.Left&&Hit(a.Location)<0){restoreClampUntil=DateTime.MinValue;ReleaseCapture();SendMessage(Handle,0xA1,new IntPtr(2),IntPtr.Zero);SaveBounds();}};bar.MouseUp+=(s,a)=>{if(a.Button!=MouseButtons.Left)return;switch(Hit(a.Location)){case 0:OpenMenu();break;case 1:pin=!pin;TopMost=pin;bar.Invalidate();break;case 2:CloseAnimated();break;}};menu=new ContextMenuStrip();menu.ShowImageMargin=false;menu.ShowCheckMargin=true;menu.BackColor=Color.FromArgb(35,35,37);menu.ForeColor=Color.FromArgb(230,230,231);menu.Renderer=new DarkRenderer();autoItem=new ToolStripMenuItem("Автопоказ новых сообщений",null,(ss,aa)=>{auto=!auto;pending=false;RefreshMenu();});menu.Items.AddRange(new ToolStripItem[]{autoItem,new ToolStripSeparator(),new ToolStripMenuItem("Открыть чат Doter",null,(ss,aa)=>{if(view.CoreWebView2!=null)view.CoreWebView2.Navigate(Url);}),new ToolStripMenuItem("Выйти из приложения",null,(ss,aa)=>{quit=true;Close();})});bar.MouseClick+=(ss,aa)=>{if(aa.Button==MouseButtons.Right)OpenMenu();};view.Dock=DockStyle.Fill;view.DefaultBackgroundColor=Color.Black;Controls.Add(view);Controls.Add(bar);Resize+=(s,a)=>{Round();bar.Invalidate();if(!applyingBounds&&!animating && DateTime.UtcNow>=restoreClampUntil&&!IsIconic(Handle))lastBoundsChange=DateTime.UtcNow;};LocationChanged+=(s,a)=>{if(!applyingBounds&&!animating && DateTime.UtcNow>=restoreClampUntil&&!IsIconic(Handle))lastBoundsChange=DateTime.UtcNow;};MouseDown+=ResizeMouseDown;MouseMove+=ResizeMouseMove;MouseUp+=ResizeMouseUp;MouseLeave+=(s,a)=>{if(resizeEdges==0)Cursor=Cursors.Default;};Shown+=async(s,a)=>{if(prewarmMode){DisableNativeAnimation();ShowWindow(Handle,7);Opacity=1;EnableNativeAnimation();}try{var env=await CoreWebView2Environment.CreateAsync(null,Path.Combine(PortableConfig.Data,"WebProfile"));await view.EnsureCoreWebView2Async(env);view.CoreWebView2.Settings.AreDefaultContextMenusEnabled=true;view.CoreWebView2.Settings.IsStatusBarEnabled=false;view.CoreWebView2.PermissionRequested+=(ss,ee)=>{if(ee.PermissionKind==CoreWebView2PermissionKind.Notifications)ee.State=CoreWebView2PermissionState.Deny;};view.CoreWebView2.WebMessageReceived+=Message;view.CoreWebView2.NavigationStarting+=(ss,ee)=>{ready=false;lastWatch=DateTime.MinValue;lastTheme=DateTime.MinValue;lastUsageWidget=DateTime.MinValue;nextUsageRead=DateTime.MinValue;};view.CoreWebView2.NavigationCompleted+=async(ss,ee)=>{if(!ee.IsSuccess)return;await Inspect();};view.CoreWebView2.SourceChanged+=async(ss,ee)=>{await Inspect();};view.CoreWebView2.Navigate(Url);}catch(Exception ex){File.WriteAllText(Path.Combine(PortableConfig.Data,"error.txt"),ex.GetType().Name);}};timer.Interval=180;timer.Tick+=async(s,a)=>{if(exitEvent.WaitOne(0)){quit=true;SaveBounds();Close();return;}if(lastBoundsChange!=DateTime.MinValue&&DateTime.UtcNow-lastBoundsChange>TimeSpan.FromMilliseconds(350)){lastBoundsChange=DateTime.MinValue;SaveBounds();}if(++tickCount%20==0){await SyncPalette();await Inspect();}if(ready)await SyncUsage(false);if(voiceEvent.WaitOne(0))OpenPetContext("voice");if(activityEvent.WaitOne(0))OpenPetContext("activity");if(!animating&&pending&&auto&&!Fullscreen()){pending=false;Pop();}};timer.Start();Round();}
+ protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);SetProp(Handle,"DoterPortableWindow",new IntPtr(1));StartAnimationInput();EnableNativeAnimation();try{string guard=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"DoterBannerGuard.exe");if((PortableConfig.Guard||File.Exists(Path.Combine(PortableConfig.Data,"banner-lease.txt")))&&File.Exists(guard))Process.Start(new ProcessStartInfo(guard,PortableConfig.Guard?Process.GetCurrentProcess().Id.ToString():"--restore"){UseShellExecute=false,CreateNoWindow=true});}catch{}}
+ // Real overlapped window style, full-client custom frame. Shell recognizes native minimize/restore.
+ [DllImport("user32.dll")]static extern int GetWindowLong(IntPtr hwnd,int index);
+ [DllImport("user32.dll")]static extern int SetWindowLong(IntPtr hwnd,int index,int value);
+ [StructLayout(LayoutKind.Sequential)]struct NativeWindowPos{public IntPtr hwnd,after;public int x,y,cx,cy;public uint flags;}
+ void EnsureNativeFrameStyle(){
+  int old=GetWindowLong(Handle,-16);
+  int style=(old&unchecked((int)~0x80000000u))|0x00CE0000;style&=~0x00010000;
+  if(style!=old){SetWindowLong(Handle,-16,style);SetWindowPos(Handle,IntPtr.Zero,0,0,0,0,0x0037);}
+ }
+ // Full-client WM_NCCALCSIZE means WinForms must not add standard nonclient size during layout/restore.
+ protected override Size SizeFromClientSize(Size clientSize){return clientSize;}
+ // The real caption/minimize style is needed by shell animation; all pixels remain custom-client.
+ // Suppress legacy/themed nonclient bevel rendering without changing system activation or DWM animation.
+ void ScheduleRimPaint(){
+  if(rimPaintPending||!IsHandleCreated||IsDisposed||IsIconic(Handle))return;
+  rimPaintPending=true;
+  try{BeginInvoke(new Action(()=>{
+   rimPaintPending=false;if(IsDisposed||!IsHandleCreated||IsIconic(Handle))return;
+   int w=ClientSize.Width,h=ClientSize.Height,e=9;
+   if(w<2*e||h<2*e)return;
+   Invalidate(new Rectangle(0,0,w,e),false);Invalidate(new Rectangle(0,h-e,w,e),false);
+   Invalidate(new Rectangle(0,e,e,h-2*e),false);Invalidate(new Rectangle(w-e,e,e,h-2*e),false);
+   if(!bar.IsDisposed)bar.Invalidate();
+  }));}catch(InvalidOperationException){rimPaintPending=false;}
+ }
+ protected override void WndProc(ref System.Windows.Forms.Message m){
+  if(m.Msg==0x0085||m.Msg==0x00AE||m.Msg==0x00AF){m.Result=IntPtr.Zero;ScheduleRimPaint();return;}
+  if(m.Msg==0x0086){
+   // -1 is the documented DefWindowProc WM_NCACTIVATE contract: update active state but do not repaint NC.
+   IntPtr old=m.LParam;m.LParam=new IntPtr(-1);DefWndProc(ref m);m.LParam=old;
+   ScheduleRimPaint();return;
+  }
+  if(m.Msg==0x0083){m.Result=IntPtr.Zero;return;}
+  if(m.Msg==0x0112 && activeNativeCommand!=null){
+   int sc=(int)(m.WParam.ToInt64()&0xfff0);
+   if(sc==0xF020||sc==0xF120){
+    var perf=activeNativeCommand;
+    perf.Received(sc,IsIconic(m.HWnd),WindowState,GetWindowLong(m.HWnd,-16),SystemMenuState(m.HWnd,sc));
+    DefWndProc(ref m);
+    perf.NativeReturned(IsIconic(Handle),WindowState);
+    return;
+   }
+  }
+  if(m.Msg==0x0046 && m.LParam!=IntPtr.Zero && DateTime.UtcNow<restoreClampUntil && !lockedRestoreBounds.IsEmpty){
+   base.WndProc(ref m);
+   var pos=(NativeWindowPos)Marshal.PtrToStructure(m.LParam,typeof(NativeWindowPos));
+   if((pos.flags&1)==0 && pos.cx>=360 && pos.cy>=440){pos.cx=lockedRestoreBounds.Width;pos.cy=lockedRestoreBounds.Height;}
+   if((pos.flags&2)==0 && pos.x>-10000 && pos.y>-10000){pos.x=lockedRestoreBounds.X;pos.y=lockedRestoreBounds.Y;}
+   Marshal.StructureToPtr(pos,m.LParam,false);return;
+  }
+  base.WndProc(ref m);
+ }
+ protected override bool ShowWithoutActivation {get{return true;}}
+ bool IsUsageRoute(Uri uri){return PortableConfig.IsTarget(uri);}
+ sealed class UsageCopy{public string Json="null";public DateTimeOffset? Updated; }
+ static object UsageValue(System.Collections.Generic.Dictionary<string,object> d,string key){object result;return d!=null&&d.TryGetValue(key,out result)?result:null;}
+ static DateTimeOffset? UsageDate(object x){
+  DateTimeOffset t;string text=x as string;
+  if(text==null||text.Length>64||!DateTimeOffset.TryParse(text,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.AssumeUniversal|System.Globalization.DateTimeStyles.AdjustToUniversal,out t))return null;
+  return t;
+ }
+ static System.Collections.Generic.Dictionary<string,object> UsageWindow(object x){
+  var d=x as System.Collections.Generic.Dictionary<string,object>;
+  object raw=UsageValue(d,"remainingPercent");double percent;object valid=null;
+  if((raw is int||raw is long||raw is double||raw is float||raw is decimal)&&Double.TryParse(Convert.ToString(raw,System.Globalization.CultureInfo.InvariantCulture),System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out percent)&&!Double.IsNaN(percent)&&!Double.IsInfinity(percent)&&percent>=0&&percent<=100)valid=percent;
+  var reset=UsageDate(UsageValue(d,"resetAtUtc"));
+  return new System.Collections.Generic.Dictionary<string,object>{{"remainingPercent",valid},{"resetAtUtc",reset.HasValue?reset.Value.ToString("o",System.Globalization.CultureInfo.InvariantCulture):null}};
+ }
+ static UsageCopy ReadUsage(){if(!PortableConfig.Usage)return new UsageCopy();
+  var result=new UsageCopy();
+  try{
+   string path=Path.Combine(PortableConfig.Data,"usage.json");var info=new FileInfo(path);
+   if(!info.Exists||info.Length>16384||info.Length<2)return result;
+   var serializer=new System.Web.Script.Serialization.JavaScriptSerializer(){MaxJsonLength=16384};
+   var d=serializer.DeserializeObject(File.ReadAllText(path,System.Text.Encoding.UTF8)) as System.Collections.Generic.Dictionary<string,object>;
+   var t=UsageDate(UsageValue(d,"updatedUtc"));
+   if(!t.HasValue||t.Value>DateTimeOffset.UtcNow.AddMinutes(2)||(UsageValue(d,"source") as string)!="Codex app-server account/rateLimits/read")return result;
+   var normalized=new System.Collections.Generic.Dictionary<string,object>{{"updatedUtc",t.Value.ToString("o",System.Globalization.CultureInfo.InvariantCulture)},{"source","Codex app-server account/rateLimits/read"},{"fiveHour",UsageWindow(UsageValue(d,"fiveHour"))},{"weekly",UsageWindow(UsageValue(d,"weekly"))}};
+   result.Json=serializer.Serialize(normalized);result.Updated=t;
+  }catch{}
+  return result;
+ }
+ void WriteUsageWidgetStatus(string status){
+  if(status==null||status.Length>8192||status==usageWidgetStatus)return;usageWidgetStatus=status;
+  ThreadPool.QueueUserWorkItem(_=>{try{}catch{}});
+ }
+ void RefreshUsageIfNeeded(UsageCopy result){
+  if(!PortableConfig.Usage||quit||IsDisposed||IsIconic(Handle)||!Visible||DateTime.UtcNow<nextUsageHelper)return;
+  if(result.Updated.HasValue&&DateTimeOffset.UtcNow-result.Updated.Value<TimeSpan.FromSeconds(60))return;
+  if(Interlocked.CompareExchange(ref usageHelperRunning,1,0)!=0)return;
+  nextUsageHelper=DateTime.UtcNow.AddSeconds(120);
+  ThreadPool.QueueUserWorkItem(_=>{
+   int code=-1;
+   try{
+    code=UsageRefresh.Run()?0:1;
+   }catch{}
+   finally{
+    Interlocked.Exchange(ref usageHelperRunning,0);AnimationLog("usage-refresh-status.log",DateTime.UtcNow.ToString("o")+" exit="+code+Environment.NewLine);
+    try{if(IsHandleCreated&&!IsDisposed)BeginInvoke(new Action(()=>{nextUsageRead=DateTime.MinValue;}));}catch(InvalidOperationException){}
+   }
+  });
+ }
+ async System.Threading.Tasks.Task SyncUsage(bool force){
+  if(usageSyncing||!ready||lastUsageWidget==DateTime.MinValue||view.CoreWebView2==null||!IsUsageRoute(view.Source)||IsIconic(Handle)||!Visible)return;
+  if(!force&&DateTime.UtcNow<nextUsageRead)return;
+  nextUsageRead=DateTime.UtcNow.AddSeconds(10);usageSyncing=true;
+  try{
+   var result=await System.Threading.Tasks.Task.Run(()=>ReadUsage());
+   if(quit||IsDisposed||!ready||view.CoreWebView2==null||!IsUsageRoute(view.Source)||IsIconic(Handle)||!Visible)return;
+   var status=await view.CoreWebView2.ExecuteScriptAsync("typeof window.__DoterApplyUsage==='function'?window.__DoterApplyUsage("+result.Json+"):{ready:false,reason:'script-not-ready'}");
+   WriteUsageWidgetStatus(status);RefreshUsageIfNeeded(result);
+  }catch{}
+  finally{usageSyncing=false;}
+ }
+ async System.Threading.Tasks.Task SyncPalette(){
+  var next=DoterThemePalette.Read();var json=next.Json();bool changed=json!=paletteJson;
+  if(changed){
+   paletteJson=json;palette=next;BackColor=palette.SurfaceColor;bar.BackColor=palette.SurfaceColor;bar.Invalidate();
+   if(popover!=null&&!popover.IsDisposed){popover.BackColor=palette.ElevatedColor;popover.Invalidate();}
+  }
+  if(!ready||view.CoreWebView2==null||!IsUsageRoute(view.Source))return;
+  try{
+   // Native config equality does not prove that the local WebView CSS survived SPA navigation.
+   string probe=await view.CoreWebView2.ExecuteScriptAsync("(()=>{const p=window.__DoterDesktopPalette||{},s=getComputedStyle(document.documentElement);return !!document.getElementById('doter-desktop-theme')&&typeof window.__DoterApplyTheme==='function'&&s.getPropertyValue('--doter-surface').trim()===p.surface&&s.getPropertyValue('--doter-accent').trim()===p.accent&&s.getPropertyValue('--app-color-text-foreground').trim()===p.ink})()");
+   if(changed||probe!="true"){
+    string applied=await view.CoreWebView2.ExecuteScriptAsync(palette.Script());
+    if(applied!="true"){
+     string file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"theme.js");
+     if(File.Exists(file)){string result=await view.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(file));if(result=="true")lastTheme=File.GetLastWriteTimeUtc(file);}
+    }
+   }
+  }catch{}
+ }
+ async System.Threading.Tasks.Task Inspect(){if(inspecting||view.CoreWebView2==null||view.Source==null)return;Uri uri;if(!Uri.TryCreate(view.Source.ToString(),UriKind.Absolute,out uri)){ready=false;return;}bool match=IsUsageRoute(uri);if(!match){ready=false;lastWatch=DateTime.MinValue;lastTheme=DateTime.MinValue;lastUsageWidget=DateTime.MinValue;nextUsageRead=DateTime.MinValue;return;}var watchFile=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"watch.js");var writeTime=File.Exists(watchFile)?File.GetLastWriteTimeUtc(watchFile):DateTime.MinValue;var themeFile=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"theme.js");var themeTime=File.Exists(themeFile)?File.GetLastWriteTimeUtc(themeFile):DateTime.MinValue;var usageFile=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"usage-widget.js");var usageTime=File.Exists(usageFile)?File.GetLastWriteTimeUtc(usageFile):DateTime.MinValue;if(ready&&writeTime==lastWatch&&themeTime==lastTheme&&usageTime==lastUsageWidget)return;inspecting=true;ready=true;try{await System.Threading.Tasks.Task.Delay(1600);if(!IsUsageRoute(view.Source)){ready=false;return;}if(File.Exists(watchFile)&&lastWatch!=writeTime){var wres=await view.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(watchFile));if(wres.Contains("\"armed\":true"))lastWatch=writeTime;else{ready=false;return;}}if(!IsUsageRoute(view.Source)){ready=false;return;}if(File.Exists(themeFile)&&lastTheme!=themeTime){await view.CoreWebView2.ExecuteScriptAsync(palette.Script());if(!IsUsageRoute(view.Source)){ready=false;return;}await view.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(themeFile));lastTheme=themeTime;}if(File.Exists(usageFile)&&usageTime!=lastUsageWidget&&IsUsageRoute(view.Source)){var uw=await view.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(usageFile));WriteUsageWidgetStatus(uw);lastUsageWidget=usageTime;nextUsageRead=DateTime.MinValue;await SyncUsage(true);}if(ready&&IsUsageRoute(view.Source))PrewarmActivity();}catch(Exception ex){File.WriteAllText(Path.Combine(PortableConfig.Data,"inspect-error.txt"),ex.GetType().Name);ready=false;}finally{inspecting=false;}}
+ void Message(object sender,CoreWebView2WebMessageReceivedEventArgs e){Uri incoming;if(!ready||!Uri.TryCreate(e.Source,UriKind.Absolute,out incoming)||!IsUsageRoute(incoming))return;string msg;try{msg=e.TryGetWebMessageAsString();}catch{return;}if(msg=="doter:watch-ready"){File.WriteAllText(Path.Combine(PortableConfig.Data,"watch-ready.txt"),DateTime.Now.ToString("o"));return;}if(msg=="doter:running"){File.WriteAllText(Path.Combine(PortableConfig.Data,"pet-status.txt"),"running");return;}if(msg!="doter:incoming")return;File.WriteAllText(Path.Combine(PortableConfig.Data,"pet-status.txt"),"idle");bool fs=Fullscreen();File.AppendAllText(Path.Combine(PortableConfig.Data,"incoming-events.log"),DateTime.Now.ToString("o")+" fullscreen="+fs+" auto="+auto+Environment.NewLine);if(!auto)return;pending=true;if(!fs){pending=false;Pop();}}
+ bool Fullscreen(){IntPtr h=GetForegroundWindow();if(h==IntPtr.Zero||h==Handle)return false;var s=new System.Text.StringBuilder(100);GetClassName(h,s,s.Capacity);if(s.ToString()=="Progman"||s.ToString()=="WorkerW"||s.ToString()=="Shell_TrayWnd")return false;var m=MonitorFromWindow(h,2);var i=new MI();i.Size=Marshal.SizeOf(typeof(MI));if(!GetMonitorInfo(m,ref i))return false;R r;if(DwmGetWindowAttribute(h,9,out r,Marshal.SizeOf(typeof(R)))!=0&&!GetWindowRect(h,out r))return false;return r.L<=i.Monitor.L+2&&r.T<=i.Monitor.T+2&&r.Rt>=i.Monitor.Rt-2&&r.B>=i.Monitor.B-2;}
+ void Pop(){if(!Visible||IsIconic(Handle))OpenAnimated(false);else SetWindowPos(Handle,pin?new IntPtr(-1):IntPtr.Zero,0,0,0,0,0x0013);}
+
+ async System.Threading.Tasks.Task OpenAction(string action){if(view.CoreWebView2==null||!ready)return;await System.Threading.Tasks.Task.Delay(300);if(!IsUsageRoute(view.Source))return;string file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,action+".js");if(File.Exists(file))try{await view.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(file));}catch{} }
+
+ void PrewarmActivity(){if(view.CoreWebView2==null||!ready||activityContext!=null&&!activityContext.IsDisposed)return;activityContext=new PetContext(this,"activity",view.CoreWebView2.Environment,false);activityContext.Show();} async void OpenPetContext(string action){
+  if(view.CoreWebView2==null||!IsUsageRoute(view.Source))return;
+  if(action=="activity"){if(activityContext!=null&&!activityContext.IsDisposed){activityContext.Toggle();return;}activityContext=new PetContext(this,"activity",view.CoreWebView2.Environment,true);activityContext.Show();return;}
+  if(voiceContext!=null&&!voiceContext.IsDisposed){if(!voiceContext.VoiceEnded){voiceContext.ShowVoice();return;}voiceContext.Close();}
+  if(voiceOpening||quit||!IsUsageRoute(view.Source))return;
+  voiceOpening=true;
+  try{
+   string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"voice-probe.js");if(!File.Exists(path))return;
+   string existing=await view.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(path));
+   if(!IsUsageRoute(view.Source))return;if(existing=="true"){OpenAnimated(true);return;}if(existing!="false"||quit||IsDisposed)return;
+   voiceContext=new PetContext(this,"voice",view.CoreWebView2.Environment,true);voiceContext.Show();
+  }catch(Exception ex){File.WriteAllText(Path.Combine(PortableConfig.Data,"voice-context-error.txt"),ex.GetType().Name);}
+  finally{voiceOpening=false;}
+ }
+ class PetContext:Form{readonly MainWindow owner;readonly CoreWebView2Environment env;readonly WebView2 web=new WebView2();readonly Panel head=new Panel();readonly Label loading=new Label();readonly Panel voiceLoadingHost=new Panel();readonly Button voiceAbort=new Button();readonly System.Windows.Forms.Timer wait=new System.Windows.Forms.Timer();bool clicked=false,busy=false,wanted,loaded=false;int attempts=0;public readonly string Action;
+ bool voiceEverPacked=false,voiceEnded=false,voiceEverShown=false,voiceScriptInstalled=false,voiceStartPending=false,voiceEndRequested=false,voicePackedLayout=false; int voiceCardRadius=17; DateTime lastVoicePackWrite=DateTime.MinValue;
+ int voiceIdlePolls=0;string voicePaletteJson="",voiceStatusJson="";
+ public bool VoiceEnded{get{return voiceEnded;}}
+ public PetContext(MainWindow o,string action,CoreWebView2Environment e,bool display){owner=o;Action=action;env=e;wanted=display;if(!display)Opacity=0;Text=action=="voice"?"Звонок Doter":"Активность Doter";FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;TopMost=true;BackColor=o.palette.SurfaceColor;Size=new Size(action=="voice"?340:360,action=="voice"?150:610);Padding=new Padding(1);head.Dock=DockStyle.Top;head.Height=33;head.BackColor=o.palette.SurfaceColor;head.Paint+=(ss,aa)=>{aa.Graphics.SmoothingMode=SmoothingMode.AntiAlias;using(var f=new Font("Segoe UI",10))using(var b=new SolidBrush(o.palette.InkColor))aa.Graphics.DrawString(action=="voice"?"Звонок":"Активность",f,b,14,7);using(var pen=new Pen(o.palette.Blend(o.palette.InkColor,o.palette.SurfaceColor,.3),1.5f)){pen.StartCap=LineCap.Round;pen.EndCap=LineCap.Round;int x=head.Width-18,y=head.Height/2;aa.Graphics.DrawLine(pen,x-4,y-4,x+4,y+4);aa.Graphics.DrawLine(pen,x+4,y-4,x-4,y+4);}};head.MouseMove+=(ss,aa)=>head.Cursor=aa.X>head.Width-38?Cursors.Hand:Cursors.SizeAll;head.MouseDown+=async(ss,aa)=>{if(aa.X>head.Width-38){if(Action=="activity"){wanted=false;Hide();}else if(Action=="voice")await AbortVoice();else Close();return;}ReleaseCapture();SendMessage(Handle,0xA1,new IntPtr(2),IntPtr.Zero);};loading.Dock=DockStyle.Fill;loading.TextAlign=ContentAlignment.MiddleCenter;loading.Font=new Font("Segoe UI",10);loading.ForeColor=o.palette.InkColor;loading.BackColor=o.palette.SurfaceColor;loading.Text=action=="voice"?"Подключаю звонок…":"Открываю Activity…";web.Dock=DockStyle.Fill;web.Visible=false;web.DefaultBackgroundColor=o.palette.SurfaceColor;Controls.Add(web);
+ if(Action=="voice"){
+  voiceLoadingHost.Dock=DockStyle.Fill;voiceLoadingHost.BackColor=o.palette.SurfaceColor;
+  voiceAbort.Dock=DockStyle.Bottom;voiceAbort.Height=34;voiceAbort.Text="Завершить звонок";voiceAbort.Font=new Font("Segoe UI",10);voiceAbort.FlatStyle=FlatStyle.Flat;voiceAbort.FlatAppearance.BorderSize=0;voiceAbort.BackColor=Color.FromArgb(180,45,45);voiceAbort.ForeColor=Color.White;voiceAbort.UseVisualStyleBackColor=false;voiceAbort.Click+=async(s2,a2)=>await AbortVoice();
+  voiceLoadingHost.Controls.Add(loading);voiceLoadingHost.Controls.Add(voiceAbort);Controls.Add(voiceLoadingHost);
+ }else Controls.Add(loading);
+ Controls.Add(head);if(Action=="voice")LayoutVoice();Place();RoundContext();Resize+=(ss,aa)=>{if(Action=="voice")LayoutVoice();RoundContext();};Shown+=async(ss,aa)=>{try{await web.EnsureCoreWebView2Async(env);web.CoreWebView2.Settings.IsStatusBarEnabled=false;web.CoreWebView2.PermissionRequested+=(s2,e2)=>{if(e2.PermissionKind==CoreWebView2PermissionKind.Notifications)e2.State=CoreWebView2PermissionState.Deny;};if(Action=="voice"){
+ web.CoreWebView2.WebMessageReceived+=VoiceContextMessage;
+ web.CoreWebView2.NavigationStarting+=(s2,e2)=>{voiceScriptInstalled=false;lastVoicePackWrite=DateTime.MinValue;voicePaletteJson="";HideVoiceContent(clicked?"Восстанавливаю панель звонка…":"Подключаю звонок…");};
+ web.CoreWebView2.SourceChanged+=(s2,e2)=>{if(!Exact()){voiceScriptInstalled=false;lastVoicePackWrite=DateTime.MinValue;HideVoiceContent(clicked?"Восстанавливаю панель звонка…":"Подключаю звонок…");}};
+ }web.CoreWebView2.Navigate(Url);wait.Interval=180;wait.Tick+=async(s2,a2)=>await Tick();wait.Start();}catch(Exception ex){loading.Text="Не удалось открыть панель";File.WriteAllText(Path.Combine(PortableConfig.Data,"context-error.txt"),ex.GetType().Name);}};}
+ void Place(){try{string p=Path.Combine(PortableConfig.Data,"pet-anchor.json");var raw=File.ReadAllText(p);Func<string,int> val=k=>int.Parse(System.Text.RegularExpressions.Regex.Match(raw,"\\\""+k+"\\\"\\s*:\\s*(-?\\d+)").Groups[1].Value);int x=val("x"),y=val("y"),w=val("w"),h=val("h");var a=Screen.FromPoint(new Point(x+w/2,y+h/2)).WorkingArea;int left=x+w/2<a.Left+a.Width/2?x+w+12:x-Width-12;Location=new Point(Math.Max(a.Left+5,Math.Min(left,a.Right-Width-5)),Math.Max(a.Top+5,Math.Min(y+h/2-Height/2,a.Bottom-Height-5)));}catch{var a=Screen.FromPoint(Cursor.Position).WorkingArea;Location=new Point(a.Right-Width-24,a.Bottom-Height-24);}File.WriteAllText(Path.Combine(PortableConfig.Data,"context-position.txt"),Action+" "+Bounds);}
+ void RoundContext(){
+  int radius=Action=="voice"&&voicePackedLayout?voiceCardRadius:17;
+  radius=Math.Max(0,Math.Min(radius,Math.Min(Width,Height)/2-1));
+  if(radius==0){Region=new Region(new Rectangle(0,0,Width,Height));return;}
+  using(var q=Pill(new Rectangle(0,0,Width,Height),radius))Region=new Region(q);
+ }
+ // Explicit local geometry: unlike overlapping Dock.Fill controls, this preserves
+ // the full native card. In packed mode there is no titlebar, inset or outer window.
+ void LayoutVoice(){
+  if(Action!="voice"||IsDisposed)return;
+  head.Dock=DockStyle.None;web.Dock=DockStyle.None;voiceLoadingHost.Dock=DockStyle.None;
+  int inset=voicePackedLayout?0:1,header=voicePackedLayout?0:33;
+  int w=Math.Max(1,ClientSize.Width-inset*2),h=Math.Max(1,ClientSize.Height-inset*2-header);
+  head.Visible=!voicePackedLayout;head.Bounds=new Rectangle(inset,inset,w,header);
+  var body=new Rectangle(inset,inset+header,w,h);web.Bounds=body;voiceLoadingHost.Bounds=body;
+  loading.Dock=DockStyle.None;voiceAbort.Dock=DockStyle.None;
+  int buttonHeight=Math.Min(34,Math.Max(1,h-8));
+  voiceAbort.Bounds=new Rectangle(8,Math.Max(0,h-buttonHeight-6),Math.Max(1,w-16),buttonHeight);
+  loading.Bounds=new Rectangle(0,0,w,Math.Max(1,h-buttonHeight-8));
+ }
+ [DllImport("user32.dll")]static extern short GetAsyncKeyState(int key);
+ void VoiceContextMessage(object sender,CoreWebView2WebMessageReceivedEventArgs e){
+  Uri src;if(Action!="voice"||IsDisposed||!loaded||!voicePackedLayout||voiceEnded||voiceEndRequested||
+    !Uri.TryCreate(e.Source,UriKind.Absolute,out src)||!owner.IsUsageRoute(src))return;
+  string msg;try{msg=e.TryGetWebMessageAsString();}catch{return;}
+  if(msg!="doter:voice-drag"||(GetAsyncKeyState(1)&0x8000)==0)return;
+  ReleaseCapture();SendMessage(Handle,0xA1,new IntPtr(2),IntPtr.Zero);
+ }
+ bool Exact(){return web.CoreWebView2!=null&&owner.IsUsageRoute(web.Source);}
+ async System.Threading.Tasks.Task Tick(){if(busy||IsDisposed)return;busy=true;try{if(Action=="voice"){await TickVoice();return;}if(++attempts>100){wait.Stop();loading.Text="Панель не открылась. Попробуй ещё раз.";return;}if(!Exact())return;var theme=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"theme.js");if(!clicked){if(File.Exists(theme)){await web.CoreWebView2.ExecuteScriptAsync(owner.palette.Script());if(!Exact())return;await web.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(theme));}string file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,Action+".js");if(!File.Exists(file))return;var r=await web.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(file));if(!Exact()||r!="true")return;clicked=true;}
+ if(Action=="activity"){string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"activity-context.js");if(!File.Exists(path))return;string r=await web.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(path));if(Exact()&&r.Contains("\"packed\":true")){Reveal();}}}catch(Exception ex){File.WriteAllText(Path.Combine(PortableConfig.Data,"context-error.txt"),ex.GetType().Name);}finally{busy=false;}}
+ void HideVoiceContent(string text){
+  if(IsDisposed)return;loaded=false;
+  web.Visible=false;
+  if(voicePackedLayout){voicePackedLayout=false;Padding=new Padding(1);Size=new Size(340,150);}
+  loading.Text=text;loading.Visible=true;voiceLoadingHost.Visible=true;head.Visible=true;
+  LayoutVoice();RoundContext();voiceLoadingHost.BringToFront();head.BringToFront();
+ }
+ void ReadVoiceStatus(string status){
+  if(status==null||status.Length>8192||status==voiceStatusJson)return;
+  voiceStatusJson=status;try{}catch{}
+ }
+ static bool VoiceBool(System.Collections.Generic.Dictionary<string,object> d,string key){object v;return d!=null&&d.TryGetValue(key,out v)&&v is bool&&(bool)v;}
+ static double VoiceNumber(System.Collections.Generic.Dictionary<string,object> d,string key,double fallback){
+  object v;double n;return d!=null&&d.TryGetValue(key,out v)&&v!=null&&Double.TryParse(Convert.ToString(v,System.Globalization.CultureInfo.InvariantCulture),System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out n)&&!Double.IsNaN(n)&&!Double.IsInfinity(n)?n:fallback;
+ }
+ void ResizeVoiceToCard(System.Collections.Generic.Dictionary<string,object> result){
+  double dpr=Math.Max(.75,Math.Min(3,VoiceNumber(result,"dpr",1)));
+  double naturalWidth=Math.Max(220,Math.Min(440,VoiceNumber(result,"naturalWidth",300)));
+  double height=VoiceNumber(result,"height",0);if(height<40)height=VoiceNumber(result,"naturalHeight",112);
+  height=Math.Max(55,Math.Min(260,height));
+  int w=(int)Math.Ceiling(naturalWidth*dpr),h=(int)Math.Ceiling(height*dpr);
+  voiceCardRadius=(int)Math.Round(Math.Max(0,Math.Min(32,VoiceNumber(result,"radius",16)))*dpr);
+  if(!voicePackedLayout){voicePackedLayout=true;Padding=System.Windows.Forms.Padding.Empty;}
+  if(Width!=w||Height!=h)Size=new Size(w,h);
+  LayoutVoice();RoundContext();
+ }
+ void RevealVoice(){
+  if(IsDisposed)return;loaded=true;voicePackedLayout=true;Padding=System.Windows.Forms.Padding.Empty;
+  voiceLoadingHost.Visible=false;loading.Visible=false;head.Visible=false;
+  try{web.DefaultBackgroundColor=Color.Transparent;}catch{}
+  LayoutVoice();RoundContext();web.Visible=true;web.BringToFront();
+  if(wanted){if(!voiceEverShown){voiceEverShown=true;Place();Opacity=1;Show();Activate();}else if(!Visible){Place();Opacity=1;Show();}}
+  else Hide();
+ }
+ public void ShowVoice(){
+  if(IsDisposed||voiceEnded)return;
+  wanted=true;Place();Opacity=1;Show();Activate();
+  if(!wait.Enabled&&web.CoreWebView2!=null){attempts=0;wait.Start();}
+ }
+ async System.Threading.Tasks.Task AbortVoice(){
+  // The native fallback is always available while the real call card is not displayable.
+  // This method is reached ONLY from the user's labelled End Call button.
+  if(IsDisposed||voiceEnded||voiceEndRequested)return;
+  voiceEndRequested=true;voiceAbort.Enabled=false;loading.Text="Завершаю звонок…";wait.Stop();
+  try{
+   string file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"voice-end-v23.js");
+   if(Exact()&&File.Exists(file)){
+    string ended=await web.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(file));
+    if(ended=="true")await System.Threading.Tasks.Task.Delay(450);
+   }
+  }catch{}
+  // If the exact native hangup cannot be reached, user still has an explicit local connection close.
+  // This closes ONLY this PetContext WebView, not the main host or official ChatGPT.
+  if(!IsDisposed){voiceEnded=true;Close();}
+ }
+ async System.Threading.Tasks.Task TickVoice(){
+  if(voiceEnded||voiceEndRequested||IsDisposed)return;
+  if(!Exact()){HideVoiceContent(clicked?"Восстанавливаю панель звонка…":"Подключаю звонок…");return;}
+  // Local theme is applied only on exact current Dot in this voice-only WebView.
+  var theme=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"theme.js");
+  string palette=owner.palette.Json();
+  if(palette!=voicePaletteJson){
+   BackColor=owner.palette.SurfaceColor;head.BackColor=owner.palette.SurfaceColor;head.Invalidate();loading.BackColor=owner.palette.SurfaceColor;loading.ForeColor=owner.palette.InkColor;voiceLoadingHost.BackColor=owner.palette.SurfaceColor;try{web.DefaultBackgroundColor=voicePackedLayout?Color.Transparent:owner.palette.SurfaceColor;}catch{}
+   string applied=await web.CoreWebView2.ExecuteScriptAsync(owner.palette.Script());
+   if(!Exact())return;if(applied!="true"&&File.Exists(theme))await web.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(theme));
+   voicePaletteJson=palette;
+  }
+  string file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"voice-context-v24.js");
+  if(!File.Exists(file)){HideVoiceContent("Панель звонка недоступна");return;}
+  string raw;
+  DateTime packWrite=File.GetLastWriteTimeUtc(file);if(!voiceScriptInstalled||packWrite!=lastVoicePackWrite){raw=await web.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(file));voiceScriptInstalled=true;lastVoicePackWrite=packWrite;}
+  else raw=await web.CoreWebView2.ExecuteScriptAsync("typeof window.__DoterVoicePack==='function'?window.__DoterVoicePack():{packed:false,reason:'script-not-ready'}");
+  ReadVoiceStatus(raw);if(voiceEndRequested||IsDisposed)return;
+  var result=new System.Web.Script.Serialization.JavaScriptSerializer().DeserializeObject(raw) as System.Collections.Generic.Dictionary<string,object>;
+  bool packed=VoiceBool(result,"packed"),active=VoiceBool(result,"activeCandidate"),canStart=VoiceBool(result,"canStart");
+  object reason;if(result!=null&&result.TryGetValue("reason",out reason)&&(string)reason=="script-not-ready")voiceScriptInstalled=false;
+  if(packed){
+   clicked=true;voiceEverPacked=true;voiceIdlePolls=0;attempts=0;wait.Interval=350;
+   ResizeVoiceToCard(result);
+   if(!loaded)RevealVoice();return;
+  }
+  // A real ended call should disappear cleanly rather than flash a larger loading window.
+  if(voiceEverPacked&&!active&&canStart){
+   web.Visible=false;loaded=false;Hide();
+   if(++voiceIdlePolls>=2){voiceEnded=true;wait.Stop();Close();return;}
+   return;
+  }else voiceIdlePolls=0;
+  // Any unresolved active/start state always gets a visible native End control.
+  HideVoiceContent(voiceEverPacked?"Восстанавливаю панель звонка…":"Подключаю звонок…");
+  if(clicked){
+   if(!voiceEverPacked&&++attempts>100){loading.Text="Панель звонка пока недоступна";wait.Interval=750;}
+   return; // no retry by automatically clicking Start Call after a confirmed click
+  }
+  if(++attempts>100){wait.Stop();loading.Text="Не удалось открыть звонок. Попробуй ещё раз.";return;}
+  if(!wanted||active||!canStart||voiceEndRequested)return;
+  string start=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"voice-start-v22.js");
+  if(!File.Exists(start))return;
+  voiceStartPending=true;
+  try{string started=await web.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(start));if(started=="true"){clicked=true;attempts=0;}}finally{voiceStartPending=false;}
+ }
+ protected override bool ShowWithoutActivation {get{return true;}} public void Toggle(){if(wanted){wanted=false;Hide();return;}wanted=true;Place();Opacity=1;Show();Activate();if(!loaded&&attempts>=100&&web.CoreWebView2!=null){attempts=0;clicked=false;loading.Text="Открываю Activity…";web.CoreWebView2.Navigate(Url);wait.Start();}} void Reveal(){if(IsDisposed||!Exact())return;wait.Stop();loaded=true;loading.Visible=false;web.Visible=true;web.BringToFront();head.BringToFront();if(wanted){Place();Opacity=1;Show();Activate();}else Hide();}
+ protected override void OnFormClosing(FormClosingEventArgs e){
+  if(Action=="voice"&&e.CloseReason==CloseReason.UserClosing&&!voiceEnded&&!voiceEndRequested){
+   e.Cancel=true;BeginInvoke(new Action(async()=>await AbortVoice()));return;
+  }
+  base.OnFormClosing(e);
+ }
+ protected override void OnFormClosed(FormClosedEventArgs e){wait.Stop();web.Dispose();base.OnFormClosed(e);}
+ }
+ void TogglePet(){try{using(var ev=EventWaitHandle.OpenExisting("Local\\DoterPortablePetV1Toggle")){ev.Set();return;}}catch(WaitHandleCannotBeOpenedException){}var pet=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Pet","DoterPet.exe");if(File.Exists(pet))Process.Start(pet);}
+ void OpenMenu(){if(popover!=null&&!popover.IsDisposed){popover.Close();return;}popover=new ModernMenu(this);var pos=bar.PointToScreen(new Point(controls[0].Right,bar.Height));var area=Screen.FromPoint(pos).WorkingArea;popover.Location=new Point(Math.Max(area.Left,Math.Min(pos.X-popover.Width,area.Right-popover.Width)),Math.Min(pos.Y+3,area.Bottom-popover.Height));popover.Show(this);}
+ class ModernMenu:Form{MainWindow owner;int hi=-1;readonly string[] names={"Автопоказ сообщений","Открыть чат Doter","Питомец на рабочем столе","Выйти из приложения"};readonly int[] ys={8,52,88,124};public ModernMenu(MainWindow o){owner=o;FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;Size=new Size(244,168);BackColor=o.palette.ElevatedColor;DoubleBuffered=true;TopMost=o.pin;using(var r=Pill(new Rectangle(0,0,Width,Height),12))Region=new Region(r);Deactivate+=(ss,aa)=>Close();KeyPreview=true;KeyDown+=(ss,aa)=>{if(aa.KeyCode==Keys.Escape)Close();};MouseMove+=(ss,aa)=>{hi=Hit(aa.Location);Invalidate();};MouseLeave+=(ss,aa)=>{hi=-1;Invalidate();};MouseUp+=(ss,aa)=>{int i=Hit(aa.Location);if(i<0)return;Close();switch(i){case 0:owner.auto=!owner.auto;owner.pending=false;break;case 1:if(owner.view.CoreWebView2!=null)owner.view.CoreWebView2.Navigate(Url);break;case 2:owner.TogglePet();break;case 3:owner.quit=true;owner.Close();break;}};}
+ int Hit(Point pt){for(int i=0;i<ys.Length;i++)if(new Rectangle(6,ys[i],Width-12,32).Contains(pt))return i;return -1;}
+ protected override void OnPaint(PaintEventArgs e){var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;g.Clear(BackColor);using(var p=new Pen(Color.FromArgb(68,68,70)))using(var b=Pill(new Rectangle(0,0,Width-1,Height-1),12))g.DrawPath(p,b);using(var p=new Pen(Color.FromArgb(61,61,64)))g.DrawLine(p,14,46,Width-14,46);for(int i=0;i<names.Length;i++){var r=new Rectangle(6,ys[i],Width-12,32);if(i==hi)using(var b=new SolidBrush(Color.FromArgb(53,53,56)))using(var q=Pill(r,7))g.FillPath(b,q);using(var f=new Font("Segoe UI",10))using(var b=new SolidBrush(owner.palette.InkColor))g.DrawString(names[i],f,b,16,ys[i]+7);if(i==0){bool on=owner.auto;var tr=new Rectangle(Width-43,ys[i]+8,28,16);using(var b=new SolidBrush(on?owner.palette.AccentColor:owner.palette.ControlColor))using(var q=Pill(tr,8))g.FillPath(b,q);using(var b=new SolidBrush(owner.palette.Dark?Color.White:Color.FromArgb(25,25,25)))g.FillEllipse(b,on?tr.Right-13:tr.Left+3,tr.Top+3,10,10);}}}
+ }
+ void StartAnimationInput(){
+  if(toggleWait==null)toggleWait=ThreadPool.RegisterWaitForSingleObject(toggle,(state,timedOut)=>PostAnimationInput(false),null,Timeout.Infinite,false);
+  if(showWait==null)showWait=ThreadPool.RegisterWaitForSingleObject(showEvent,(state,timedOut)=>PostAnimationInput(true),null,Timeout.Infinite,false);
+ }
+ static void AnimationLog(string file,string line){
+  ThreadPool.QueueUserWorkItem(_=>{try{lock(animationLogLock)File.AppendAllText(Path.Combine(PortableConfig.Data,file),line);}catch{}});
+ }
+ static void InputTrace(long id,string phase,bool show,long stamp,string extra){
+  string line=String.Format(System.Globalization.CultureInfo.InvariantCulture,"{0:O} seq={1} phase={2} action={3} elapsed={4:F1}ms {5}{6}",DateTime.Now,id,phase,show?"show":"toggle",(Stopwatch.GetTimestamp()-stamp)*1000.0/Stopwatch.Frequency,extra,Environment.NewLine);
+  AnimationLog("animation-input.log",line);
+ }
+ void PostAnimationInput(bool show){
+  long stamp=Stopwatch.GetTimestamp(),id=Interlocked.Increment(ref nextAnimationInputId);
+  InputTrace(id,"signal",show,stamp,"");
+  try{if(IsHandleCreated&&!IsDisposed)BeginInvoke(new Action(()=>HandleAnimationInput(show,stamp,id)));else InputTrace(id,"unavailable",show,stamp,"");}catch(InvalidOperationException){InputTrace(id,"invoke-failed",show,stamp,"");}
+ }
+ void HandleAnimationInput(bool show,long stamp,long id){
+  if(quit||IsDisposed){InputTrace(id,"ignored-shutdown",show,stamp,"");return;}
+  InputTrace(id,"dispatch",show,stamp,"animating="+animating+" iconic="+IsIconic(Handle));
+  if(animating){if(show)queuedShow=true;else queuedToggle=!queuedToggle;queuedTick=stamp;queuedInputId=id;InputTrace(id,"queued",show,stamp,"toggleParity="+queuedToggle+" pendingShow="+queuedShow);return;}
+  if(show||IsIconic(Handle)||!Visible)OpenAnimated(true,stamp,id);else CloseAnimated(stamp,id);
+ }
+ void FinishAnimation(){
+  animating=false;
+  if(quit||IsDisposed)return;
+  if(queuedShow||queuedToggle){bool show=queuedShow;long stamp=queuedTick,id=queuedInputId;queuedShow=false;queuedToggle=false;queuedTick=0;queuedInputId=0;InputTrace(id,"drain",show,stamp,"");try{BeginInvoke(new Action(()=>HandleAnimationInput(show,stamp,id)));}catch(InvalidOperationException){InputTrace(id,"drain-failed",show,stamp,"");}}
+  else{queuedTick=0;queuedInputId=0;}
+ }
+ // Native Windows taskbar transition: one composited transition only. No snapshot, ghost, or DWM waits.
+ [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h,int id,ref int value,int size);
+ [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h,int cmd);
+ [DllImport("user32.dll")] static extern IntPtr GetSystemMenu(IntPtr h,bool revert);
+ [DllImport("user32.dll")] static extern uint GetMenuState(IntPtr h,uint item,uint flags);
+ static uint SystemMenuState(IntPtr h,int command){IntPtr menu=GetSystemMenu(h,false);return menu==IntPtr.Zero?0xffffffff:GetMenuState(menu,(uint)command,0);}
+ void SendNativeCommand(int sc,AnimationPerf perf){
+  activeNativeCommand=perf;
+  perf.Posted(true);
+  try{SendMessage(Handle,0x0112,new IntPtr(sc),new IntPtr(-1));}
+  finally{activeNativeCommand=null;}
+ }
+ [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+ void DisableNativeAnimation(){try{int v=1;DwmSetWindowAttribute(Handle,3,ref v,4);}catch{}}
+ void EnableNativeAnimation(){try{EnsureNativeFrameStyle();int v=0;DwmSetWindowAttribute(Handle,3,ref v,4);}catch{}}
+ sealed class AnimationPerf{
+  readonly string direction;readonly long started,id;readonly double dispatch;readonly bool auto;double post=-1,state=-1,receipt=-1,nativeReturn=-1,fallbackAt=-1;bool posted=false,reached=false,focus=false,foregroundChanged=false;int command=0,style=0;uint menuState=0;string before="none",after="none";IntPtr originalForeground;
+  double Elapsed(){return (Stopwatch.GetTimestamp()-started)*1000.0/Stopwatch.Frequency;}
+  public AnimationPerf(string d,long stamp,bool automatic,long inputId){direction=d;started=stamp>0?stamp:Stopwatch.GetTimestamp();id=inputId;dispatch=Elapsed();auto=automatic;originalForeground=GetForegroundWindow();}
+  public void Posted(bool b){post=Elapsed();posted=b;}
+  public void Received(int sc,bool iconic,FormWindowState managed,int hwndStyle,uint menu){receipt=Elapsed();command=sc;style=hwndStyle;menuState=menu;before=iconic+"/"+managed;}
+  public void NativeReturned(bool iconic,FormWindowState managed){nativeReturn=Elapsed();after=iconic+"/"+managed;}
+  public void Fallback(){fallbackAt=Elapsed();}
+  public void State(bool b){state=Elapsed();reached=b;}
+  public void Report(IntPtr hwnd){double total=Elapsed();IntPtr fg=GetForegroundWindow();focus=(fg==hwnd);foregroundChanged=(fg!=originalForeground);string line=String.Format(System.Globalization.CultureInfo.InvariantCulture,"{0:O} {1} mode=native auto={2} seq={3} dispatch={4:F1}ms post={5:F1}ms receipt={6:F1}ms nativeReturn={7:F1}ms fallback={8:F1}ms state={9:F1}ms total={10:F1}ms sc=0x{11:X} style=0x{12:X} menu=0x{13:X} before={14} after={15} posted={16} reached={17} focused={18} foregroundChanged={19}{20}",DateTime.Now,direction,auto,id,dispatch,post,receipt,nativeReturn,fallbackAt,state,total,command,style,menuState,before,after,posted,reached,focus,foregroundChanged,Environment.NewLine);AnimationLog("animation-perf.log",line);}
+ }
+ async System.Threading.Tasks.Task<bool> WaitNativeState(bool open,int timeoutMs){
+  var sw=Stopwatch.StartNew();
+  while(!quit&&!IsDisposed){
+   bool reached=open?(!IsIconic(Handle)&&IsWindowVisible(Handle)):IsIconic(Handle);
+   if(reached)return true;if(sw.ElapsedMilliseconds>=timeoutMs)return false;
+   await System.Threading.Tasks.Task.Delay(1);
+  }
+  return false;
+ }
+ async System.Threading.Tasks.Task<bool> NativeToggle(bool open,int sc,int fallbackCommand,AnimationPerf perf){
+  SendNativeCommand(sc,perf);
+  if(await WaitNativeState(open,65))return true;
+  if(quit||IsDisposed)return false;
+  // Do not invoke fallback unless the real HWND still has the old state.
+  bool reached=open?(!IsIconic(Handle)&&IsWindowVisible(Handle)):IsIconic(Handle);
+  if(reached)return true;
+  perf.Fallback();
+  if(!ShowWindowAsync(Handle,fallbackCommand))ShowWindow(Handle,fallbackCommand);
+  return await WaitNativeState(open,250);
+ }
+ async void CloseAnimated(long stamp=0,long id=0){
+  if(animating||IsIconic(Handle)||quit)return;
+  animating=true;var perf=new AnimationPerf("close",stamp,false,id);
+  try{
+   normalBounds=Bounds;restoreClampUntil=DateTime.MinValue;EnsureNativeFrameStyle();
+   int command=GetForegroundWindow()==Handle?6:7;
+   perf.State(await NativeToggle(false,0xF020,command,perf));
+  }finally{if(!IsDisposed)perf.Report(Handle);FinishAnimation();}
+ }
+ async void OpenAnimated(bool activate,long stamp=0,long id=0){
+  if(animating||quit)return;
+  if(!IsIconic(Handle)&&IsWindowVisible(Handle)){if(activate)SetForegroundWindow(Handle);return;}
+  if(!activate&&Fullscreen()){pending=true;return;}
+  animating=true;var perf=new AnimationPerf("open",stamp,!activate,id);
+  try{
+   lockedRestoreBounds=normalBounds;restoreClampUntil=DateTime.UtcNow.AddMilliseconds(450);EnsureNativeFrameStyle();
+   bool reached;
+   if(activate)reached=await NativeToggle(true,0xF120,9,perf);
+   else{bool posted=ShowWindowAsync(Handle,4);perf.Posted(posted);if(!posted)ShowWindow(Handle,4);reached=await WaitNativeState(true,600);}
+   perf.State(reached);if(reached)nextUsageRead=DateTime.MinValue;
+   if(reached&&!activate&&Fullscreen()){pending=true;ShowWindowAsync(Handle,7);}
+   else if(reached&&activate&&GetForegroundWindow()!=Handle)SetForegroundWindow(Handle);
+  }finally{if(!IsDisposed)perf.Report(Handle);FinishAnimation();}
+ }
+ Rectangle LoadBounds(Rectangle fallback){try{var text=File.ReadAllText(Path.Combine(PortableConfig.Data,"window-bounds.txt"));var q=text.Split(',');if(q.Length!=4)return fallback;var r=new Rectangle(int.Parse(q[0]),int.Parse(q[1]),int.Parse(q[2]),int.Parse(q[3]));var a=Screen.FromRectangle(r).WorkingArea;int w=Math.Max(360,Math.Min(r.Width,a.Width)),h=Math.Max(440,Math.Min(r.Height,a.Height));return new Rectangle(Math.Max(a.Left,Math.Min(r.Left,a.Right-w)),Math.Max(a.Top,Math.Min(r.Top,a.Bottom-h)),w,h);}catch{return fallback;}}
+ void SaveBounds(){if(!IsHandleCreated||IsIconic(Handle)||animating||Bounds.Width<360||Bounds.Height<440)return;normalBounds=Bounds;if(Bounds==lastSavedBounds)return;lastSavedBounds=Bounds;try{File.WriteAllText(Path.Combine(PortableConfig.Data,"window-bounds.txt"),String.Join(",",new[]{Left.ToString(),Top.ToString(),Width.ToString(),Height.ToString()}));}catch{}}
+ int Edge(Point p){int e=0;if(p.X<=6)e|=1;else if(p.X>=ClientSize.Width-6)e|=2;if(p.Y<=4)e|=4;else if(p.Y>=ClientSize.Height-6)e|=8;return e;}
+ Cursor EdgeCursor(int e){if(e==1||e==2)return Cursors.SizeWE;if(e==4||e==8)return Cursors.SizeNS;if(e==5||e==10)return Cursors.SizeNWSE;if(e==6||e==9)return Cursors.SizeNESW;return Cursors.Default;}
+ void ResizeMouseDown(object sender,MouseEventArgs e){restoreClampUntil=DateTime.MinValue;if(e.Button!=MouseButtons.Left)return;resizeEdges=Edge(e.Location);if(resizeEdges!=0){resizeStart=Cursor.Position;resizeBounds=Bounds;Capture=true;}}
+ void ResizeMouseMove(object sender,MouseEventArgs e){if(resizeEdges==0){Cursor=EdgeCursor(Edge(e.Location));return;}var a=Cursor.Position;int dx=a.X-resizeStart.X,dy=a.Y-resizeStart.Y;int l=resizeBounds.Left,t=resizeBounds.Top,r=resizeBounds.Right,b=resizeBounds.Bottom;if((resizeEdges&1)!=0)l=Math.Min(r-360,l+dx);if((resizeEdges&2)!=0)r=Math.Max(l+360,r+dx);if((resizeEdges&4)!=0)t=Math.Min(b-440,t+dy);if((resizeEdges&8)!=0)b=Math.Max(t+440,b+dy);Bounds=Rectangle.FromLTRB(l,t,r,b);}
+ void ResizeMouseUp(object sender,MouseEventArgs e){if(resizeEdges==0)return;resizeEdges=0;Capture=false;Cursor=EdgeCursor(Edge(e.Location));SaveBounds();}
+ void ResizeMode(){expanded=!expanded;var area=Screen.FromRectangle(Bounds).WorkingArea;int w=Math.Min(expanded?720:460,area.Width),h=Math.Min(expanded?850:720,area.Height);Bounds=new Rectangle(Math.Max(area.Left,Math.Min(Right-w,area.Right-w)),Math.Max(area.Top,Math.Min(Top,area.Bottom-h)),w,h);SaveBounds();}
+ public void Round(){if(IsHandleCreated&&IsIconic(Handle))return;int w=Width,h=Height,r=Math.Min(19,Math.Min(w,h)/2-1);if(r<1)return;using(var p=new GraphicsPath()){p.AddArc(0,0,r*2,r*2,180,90);p.AddArc(w-r*2-1,0,r*2,r*2,270,90);p.AddArc(w-r*2-1,h-r*2-1,r*2,r*2,0,90);p.AddArc(0,h-r*2-1,r*2,r*2,90,90);p.CloseFigure();Region=new Region(p);}}
+ int Hit(Point pt){for(int i=0;i<controls.Length;i++)if(controls[i].Contains(pt))return i;return -1;}
+ void RefreshMenu(){autoItem.Checked=auto;}
+ class DarkColors:ProfessionalColorTable{public override Color MenuItemSelected{get{return Color.FromArgb(55,56,58);}}public override Color MenuItemBorder{get{return Color.FromArgb(65,65,68);}}public override Color ToolStripDropDownBackground{get{return Color.FromArgb(35,35,37);}}public override Color ImageMarginGradientBegin{get{return Color.FromArgb(35,35,37);}}public override Color ImageMarginGradientMiddle{get{return Color.FromArgb(35,35,37);}}public override Color ImageMarginGradientEnd{get{return Color.FromArgb(35,35,37);}}public override Color SeparatorDark{get{return Color.FromArgb(70,70,72);}}public override Color SeparatorLight{get{return Color.FromArgb(40,40,42);}}}
+ class DarkRenderer:ToolStripProfessionalRenderer{public DarkRenderer():base(new DarkColors()){} }
+ static GraphicsPath Pill(Rectangle r,int radius){var q=new GraphicsPath();int d=radius*2;q.AddArc(r.Left,r.Top,d,d,180,90);q.AddArc(r.Right-d,r.Top,d,d,270,90);q.AddArc(r.Right-d,r.Bottom-d,d,d,0,90);q.AddArc(r.Left,r.Bottom-d,d,d,90,90);q.CloseFigure();return q;}
+ void PaintBar(object sender,PaintEventArgs e){var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;g.Clear(palette.SurfaceColor);int left=bar.Width-103;controls[0]=new Rectangle(left,4,30,26);controls[1]=new Rectangle(left+31,4,30,26);controls[2]=new Rectangle(left+65,4,30,26);using(var q=Pill(new Rectangle(left,4,61,26),8))using(var b=new SolidBrush(palette.ControlColor))g.FillPath(b,q);for(int i=0;i<3;i++){var r=controls[i];if(i==hover){using(var q=Pill(r,7))using(var b=new SolidBrush(palette.ElevatedColor))g.FillPath(b,q);}int x=r.Left+r.Width/2,y=r.Top+r.Height/2;using(var pen=new Pen(i==1&&pin?palette.AccentColor:palette.Blend(palette.InkColor,palette.SurfaceColor,.32),1.5f)){pen.StartCap=LineCap.Round;pen.EndCap=LineCap.Round;if(i==0){using(var b=new SolidBrush(palette.InkColor))for(int j=-1;j<=1;j++)g.FillEllipse(b,x+j*5-1.2f,y-1.2f,2.4f,2.4f);}if(i==1){g.DrawLine(pen,x-4,y-5,x+4,y-5);g.DrawLine(pen,x-2,y-5,x-2,y+1);g.DrawLine(pen,x+2,y-5,x+2,y+1);g.DrawLine(pen,x-4,y+1,x+4,y+1);g.DrawLine(pen,x,y+1,x,y+6);}if(i==2){g.DrawLine(pen,x-4,y-4,x+4,y+4);g.DrawLine(pen,x+4,y-4,x-4,y+4);}}}}
+ protected override void OnFormClosing(FormClosingEventArgs e){if(!quit&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;CloseAnimated();return;}base.OnFormClosing(e);}
+ protected override void OnFormClosed(FormClosedEventArgs e){if(toggleWait!=null)toggleWait.Unregister(null);if(showWait!=null)showWait.Unregister(null);timer.Stop();base.OnFormClosed(e);}
+ [STAThread] static void Main(string[] args){if(Array.IndexOf(args,"--selftest")>=0){Environment.ExitCode=PortableConfig.SelfTest();return;}bool created;using(var m=new Mutex(true,NameKey,out created)){using(var ev=new EventWaitHandle(false,EventResetMode.AutoReset,NameKey+"Toggle")){bool background=Array.IndexOf(args,"--prewarm")>=0;if(!created){if(!background)ev.Set();return;}SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);if(!PortableConfig.Load(Array.IndexOf(args,"--setup")>=0))return;Application.Run(new MainWindow(ev,background));}}}
+}

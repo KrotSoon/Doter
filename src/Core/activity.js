@@ -1,0 +1,1 @@
+(()=>{if(!__doterExact())return false;const b=[...document.querySelectorAll('button')].filter(e=>['Сводка','Activity','Summary'].includes(e.getAttribute('aria-label')));if(b.length===1){b[0].click();return true}return false})()

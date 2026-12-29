@@ -1,0 +1,46 @@
+# Build output and restored dependencies
+dist/
+bin/
+obj/
+packages/
+.nuget/
+*.exe
+*.dll
+*.pdb
+*.obj
+*.res
+*.zip
+*.tmp
+# Local user configuration / browser/account data / logs
+Data/
+WebProfile/
+WebView2/
+*.WebView2/
+config.json
+usage.json
+usage.json.*
+window-bounds.txt
+pet-anchor.json
+appearance.ini
+*.log
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.webp
+# Imported personal art
+petframes/
+avatar.png
+# Local editors
+.vs/
+.vscode/
+
+build/
+pet-atlas.png
+pet-appearance.ini
+pet-label.txt
+pet-reload-result.txt
+usage-server-logs/
+*.nupkg
+*.p7s
+src/Core/usage-refresh.py

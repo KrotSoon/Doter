@@ -1,0 +1,67 @@
+using System;
+using System.IO;
+using System.Diagnostics;
+using System.Text.RegularExpressions;
+using System.Collections.Generic;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using System.Drawing;
+
+// Only the pasted Dot URL and explicit local notification preference are persisted.
+internal static class PortableConfig {
+ public static readonly string Data=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DoterPortable","Data");
+ static string Config { get {return Path.Combine(Data,"config.json");} }
+ static readonly Regex IdPattern=new Regex(@"\A[A-Za-z0-9_~-]{1,256}\z");
+ public static string Id {get;private set;}
+ public static string Url {get;private set;}
+ public static bool Guard {get;private set;} public static bool Usage {get;private set;}
+ public static bool TryTarget(Uri uri,out string id){
+  id=null;
+  if(uri==null||!uri.IsAbsoluteUri||uri.Scheme!="https"||!String.Equals(uri.Host,"chatgpt.com",StringComparison.OrdinalIgnoreCase)||!uri.IsDefaultPort||uri.UserInfo.Length!=0)return false;
+  try {
+   string path=Uri.UnescapeDataString(uri.AbsolutePath);if(path.EndsWith("/"))path=path.Substring(0,path.Length-1);
+   string queryId=null;int count=0;
+   foreach(string item in uri.Query.TrimStart('?').Split('&')){int i=item.IndexOf('=');if(i<0){if(Uri.UnescapeDataString(item)=="id")count++;continue;}if(Uri.UnescapeDataString(item.Substring(0,i))!="id")continue;count++;queryId=Uri.UnescapeDataString(item.Substring(i+1));}
+   if(path=="/dots"){if(count!=1)return false;id=queryId;}
+   else if(path.StartsWith("/dots/",StringComparison.Ordinal)){id=path.Substring(6);if(count!=0)return false;}
+   else return false;
+   if(id==null||!IdPattern.IsMatch(id)){id=null;return false;}return true;
+  }catch{id=null;return false;}
+ }
+ public static bool IsTarget(Uri uri){string id;return Id!=null&&TryTarget(uri,out id)&&String.Equals(id,Id,StringComparison.Ordinal);}
+ public static bool LoadWithoutUi(){
+  try{var d=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(File.ReadAllText(Config));object u,g,q;Uri uri;string id;
+   if(!d.TryGetValue("url",out u)||!(u is string)||!Uri.TryCreate((string)u,UriKind.Absolute,out uri)||!TryTarget(uri,out id))return false;
+   Id=id;Url="https://chatgpt.com/dots?id="+Uri.EscapeDataString(id);Guard=d.TryGetValue("suppressDesktopNotifications",out g)&&g is bool&&(bool)g;Usage=d.TryGetValue("showCodexUsageSameAccount",out q)&&q is bool&&(bool)q;return true;
+  }catch{return false;}
+ }
+ public static bool Load(bool force){
+  Directory.CreateDirectory(Data);bool valid=LoadWithoutUi();if(valid&&!force)return true;
+  using(var f=new Form{Text="Doter — Setup",Width=570,Height=390,StartPosition=FormStartPosition.CenterScreen,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
+   var label=new Label{Left=16,Top=16,Width=520,Height=58,Text="Paste the official link to your own Dot. Examples:\r\nhttps://chatgpt.com/dots?id=YOUR_ID or https://chatgpt.com/dots/YOUR_ID"};
+   var input=new TextBox{Left=16,Top=78,Width=520,Text=valid?Url:""};
+   var help=new Label{Left=16,Top=112,Width=520,Height=55,Text="Doter uses a separate local browser profile. Sign in yourself when ChatGPT opens. No accounts or browser cookies are imported."};
+   var guard=new CheckBox{Left=16,Top=174,Width=520,Height=40,Text="Optional: temporarily suppress ALL official ChatGPT Desktop banners and sounds while Doter is visible. Restore previous values when hidden or exiting.",Checked=valid&&Guard};
+   var usage=new CheckBox{Left=16,Top=218,Width=520,Height=44,Text="Optional: show local Codex usage inside this Dot window. Confirm that your installed Codex account matches the account you will sign in with here.",Checked=valid&&Usage};
+   input.TextChanged+=(s,e)=>usage.Checked=false;
+   var err=new Label{Left=16,Top=265,Width=520,Height=25,ForeColor=Color.Firebrick};
+   var save=new Button{Left=348,Top=297,Width=92,Height=32,Text="Continue"};var cancel=new Button{Left=444,Top=297,Width=92,Height=32,Text="Cancel",DialogResult=DialogResult.Cancel};
+   save.Click+=(s,e)=>{Uri u;string id;if(!Uri.TryCreate(input.Text.Trim(),UriKind.Absolute,out u)||!TryTarget(u,out id)){err.Text="Use a valid HTTPS chatgpt.com Dot link, with exactly one ID.";return;}try{Id=id;Url="https://chatgpt.com/dots?id="+Uri.EscapeDataString(id);Guard=guard.Checked;Usage=usage.Checked;var data=new Dictionary<string,object>{{"url",Url},{"suppressDesktopNotifications",Guard},{"showCodexUsageSameAccount",Usage}};string temp=Config+".tmp";File.WriteAllText(temp,new JavaScriptSerializer().Serialize(data));if(File.Exists(Config))File.Replace(temp,Config,null);else File.Move(temp,Config);f.DialogResult=DialogResult.OK;}catch{err.Text="Could not save local preferences.";}};
+   f.Controls.AddRange(new Control[]{label,input,help,guard,usage,err,save,cancel});f.AcceptButton=save;f.CancelButton=cancel;return f.ShowDialog()==DialogResult.OK;
+  }
+ }
+ public static string Script(string file){
+  // Serialize the validated ID, never concatenate a raw URL or arbitrary input into JS.
+  string id=new JavaScriptSerializer().Serialize(Id);
+  string script=File.ReadAllText(file).Trim().TrimEnd(';');
+  return "(()=>{const selected="+id+";const __doterExact=()=>{try{const u=new URL(location.href),id=selected;if(!/^[A-Za-z0-9_~-]{1,256}$/.test(id||'')||u.protocol!=='https:'||u.hostname!=='chatgpt.com'||u.port||u.username||u.password)return false;const p=decodeURIComponent(u.pathname).replace(/\\/$/,'');const ids=u.searchParams.getAll('id');return (p==='/dots'&&ids.length===1&&ids[0]===id)||(p==='/dots/'+id&&ids.length===0);}catch(_){return false;}};return ("+script+");})()";
+ }
+ public static int SelfTest(){
+  const string test="example-dot_123~mock";string id;Id=test;
+  string[] yes={"https://chatgpt.com/dots?id="+test,"https://chatgpt.com/dots/"+test,"https://chatgpt.com/dots?id=example-dot_123%7Emock"};
+  string[] no={"https://chatgpt.com.evil.example/dots?id="+test,"http://chatgpt.com/dots?id="+test,"https://chatgpt.com:444/dots?id="+test,"https://x@chatgpt.com/dots?id="+test,"https://chatgpt.com/dots?id="+test+"&id=other","https://chatgpt.com/dots/"+test+"?id=other","https://chatgpt.com/c/"+test,"https://chatgpt.com/dots/other","https://chatgpt.com/dots/"+test+"/child","https://chatgpt.com/dots?id=%27%3Balert(1)"};
+  foreach(string x in yes)if(!TryTarget(new Uri(x),out id)||id!=test||!IsTarget(new Uri(x)))return 1;
+  foreach(string x in no)if(IsTarget(new Uri(x)))return 2;
+  return 0;
+ }
+}
