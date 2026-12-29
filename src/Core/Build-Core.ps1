@@ -20,15 +20,15 @@ foreach($path in @($core,$forms,$loader)){
  if($signed.Status -ne 'Valid' -or $signed.SignerCertificate.Subject -notmatch '^CN=Microsoft Corporation,'){throw 'WebView2 dependency signature not valid Microsoft Corporation.'}
 }
 $refs=@('/r:System.dll','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll','/r:System.Runtime.Serialization.dll',('/r:'+(Join-Path $fx 'WPF\UIAutomationClient.dll')),('/r:'+(Join-Path $fx 'WPF\UIAutomationTypes.dll')),('/r:'+(Join-Path $fx 'WPF\WindowsBase.dll')),"/r:$core","/r:$forms")
-& $csc /nologo /target:winexe /platform:x64 /codepage:65001 ("/out:"+(Join-Path $out 'DoterNative.exe')) @refs (Join-Path $src 'DoterNative.cs') (Join-Path $src 'PortableConfig.cs') (Join-Path $src 'ThemePalette.cs') (Join-Path $src 'UsageRefresh.cs')
+& $csc /nologo /target:winexe /platform:x64 /codepage:65001 ("/out:"+(Join-Path $out 'DoterNative.exe')) @refs (Join-Path $src 'DoterNative.cs') (Join-Path $src 'PortableConfig.cs') (Join-Path $src 'ThemePalette.cs') (Join-Path $src 'UsageRefresh.cs') (Join-Path $src 'DictationSession.cs') (Join-Path $src 'DictationSettings.cs') (Join-Path $src 'DiscordHold.cs') (Join-Path $src 'DictationHost.cs')
 if($LASTEXITCODE -ne 0){throw "Host compiler exit $LASTEXITCODE"}
 & $csc /nologo /target:winexe /platform:x64 /codepage:65001 ("/out:"+(Join-Path $out 'DoterBannerGuard.exe')) /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll (Join-Path $src 'DoterBannerGuard.cs') (Join-Path $src 'PortableConfig.cs')
 if($LASTEXITCODE -ne 0){throw "Guard compiler exit $LASTEXITCODE"}
 foreach($path in @($core,$forms,$loader)){Copy-Item -LiteralPath $path -Destination $out -Force}
 foreach($name in @('LICENSE.txt','NOTICE.txt')){Copy-Item -LiteralPath (Join-Path $pkg $name) -Destination (Join-Path $out "WebView2-$name") -Force}
-foreach($name in @('watch.js','theme.js','usage-widget.js','voice-context-v24.js','voice-start-v22.js','voice-end-v23.js','voice-probe.js','activity.js','activity-context.js')){Copy-Item -LiteralPath (Join-Path $src $name) -Destination $out -Force}
+foreach($name in @('dictation.js','watch.js','theme.js','usage-widget.js','voice-context-v24.js','voice-start-v22.js','voice-end-v23.js','voice-probe.js','activity.js','activity-context.js')){Copy-Item -LiteralPath (Join-Path $src $name) -Destination $out -Force}
 $test=Start-Process -FilePath (Join-Path $out 'DoterNative.exe') -ArgumentList '--selftest' -PassThru -Wait -WindowStyle Hidden
 if($test.ExitCode -ne 0){throw "Route selftest exit $($test.ExitCode)"}
-$manifest=@('DoterNative.exe','DoterBannerGuard.exe','Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','WebView2Loader.dll','WebView2-LICENSE.txt','WebView2-NOTICE.txt','watch.js','theme.js','usage-widget.js','voice-context-v24.js','voice-start-v22.js','voice-end-v23.js','voice-probe.js','activity.js','activity-context.js')
+$manifest=@('DoterNative.exe','DoterBannerGuard.exe','Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','WebView2Loader.dll','WebView2-LICENSE.txt','WebView2-NOTICE.txt','dictation.js','watch.js','theme.js','usage-widget.js','voice-context-v24.js','voice-start-v22.js','voice-end-v23.js','voice-probe.js','activity.js','activity-context.js')
 $manifest | Set-Content -LiteralPath (Join-Path $out 'payload-files.txt') -Encoding UTF8
 Write-Output "Built x64 host/guard; route selftest passed. WebView2 $version (Microsoft redistribution notices included)."

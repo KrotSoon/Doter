@@ -1,0 +1,92 @@
+using System;
+using System.IO;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+// The native tests compile and run without a WebView, Discord, a microphone, or a Doter profile.
+static class PortableConfig { public static string Text(string en,string ru){return en;} }
+class DictationTests {
+ static int count;
+ static void Expect(bool ok,string message){if(!ok)throw new Exception(message);count++;Console.WriteLine("PASS "+message);}
+ class Lease:IDictationHold{
+  internal bool allowed=true,pulse=true;internal int held,disposed;public Task<bool> Start(int k){held++;return Task.FromResult(allowed);}
+  public bool Pulse(){return pulse;}public void Dispose(){disposed++;}
+ }
+ class Fixture {
+  internal string state="idle";internal int starts,stops,warnings;internal long clock;internal bool eligible=true;
+  internal readonly Lease lease=new Lease();internal readonly DictationSession session;
+  internal Func<string,Task<string>> custom;
+  internal readonly DictationSettings prefs=new DictationSettings{Enabled=true,Discord=true};
+  internal Fixture(){session=new DictationSession(Read,()=>eligible,()=>lease,x=>warnings++,()=>clock);}
+  Task<string> Read(string op){
+   if(custom!=null)return custom(op);
+   if(op=="probe")return Task.FromResult(state);
+   if(op=="start"){starts++;state="recording";return Task.FromResult("started");}
+   if(op=="stop"){stops++;state="idle";return Task.FromResult("stopped");}
+   throw new Exception("unexpected action "+op);
+  }
+  internal Task Toggle(){return session.Toggle(prefs);}
+ }
+ class StallAfterHold:TextReader{
+  int n;readonly TaskCompletionSource<string> forever=new TaskCompletionSource<string>();
+  public override Task<string> ReadLineAsync(){return ++n==1?Task.FromResult("HOLD"):forever.Task;}
+ }
+ static async Task Sessions(){
+  var f=new Fixture();await f.Toggle();
+  Expect(f.starts==1&&f.session.Active&&f.lease.held==1,"explicit shortcut starts confirmed recorder with one owned key");
+  await f.Toggle();await f.session.Check();Expect(f.stops==1&&!f.session.Active&&f.lease.disposed==1,"second press transcribes and releases on confirmed end");
+  f=new Fixture();f.prefs.Discord=false;await f.Toggle();Expect(f.session.Active&&f.lease.held==0,"optional mute off does not touch Discord");
+  f=new Fixture();f.lease.allowed=false;await f.Toggle();Expect(f.starts==0&&!f.session.Active&&f.lease.disposed==1,"mute failure refuses recording");
+  f=new Fixture();f.eligible=false;await f.Toggle();Expect(f.starts==0&&f.lease.held==0,"wrong target cannot record or mute");
+  f=new Fixture();f.state="recording";await f.Toggle();Expect(f.stops==0&&f.lease.held==0,"does not adopt a manually-started recording");
+  f=new Fixture();f.state="ambiguous";await f.Toggle();Expect(f.starts==0&&f.lease.held==0,"ambiguous controls fail closed");
+  f=new Fixture();await f.Toggle();int finishTries=0;f.custom=x=>{if(x=="stop")finishTries++;return Task.FromResult("unavailable");};await f.Toggle();
+  Expect(finishTries==1&&f.warnings==1&&f.lease.disposed==1,"second press with missing probe tries bounded finish before release");
+  f=new Fixture();await f.Toggle();f.state="idle";await f.session.Check();Expect(!f.session.Active&&f.lease.disposed==1,"manual cancel releases");
+  f=new Fixture();await f.Toggle();f.session.Reset(true);f.session.Reset(true);Expect(!f.session.Active&&f.lease.disposed==1,"navigation/exit reset releases once");
+  f=new Fixture();await f.Toggle();await f.session.BeforeHide();Expect(!f.session.Active&&f.stops==1&&f.lease.disposed==1,"hide finishes and releases");
+  f=new Fixture();await f.Toggle();f.custom=x=>Task.FromResult("unavailable");Expect(!await f.session.BeforeHide()&&f.lease.disposed==1&&f.warnings==1,"keep window visible if finish is not confirmed");
+  Expect(!await f.session.BeforeHide(),"repeated hide cannot dismiss unresolved recorder");f.custom=x=>Task.FromResult("idle");Expect(await f.session.BeforeHide(),"manual finish clears pending hide guard");
+  f=new Fixture();await f.Toggle();f.clock=110000;await f.session.Check();Expect(!f.session.Active&&f.stops==1&&f.lease.disposed==1,"deadline releases and requests finish");
+  f=new Fixture();await f.Toggle();f.lease.pulse=false;await f.session.Check();Expect(!f.session.Active&&f.warnings>0,"expired native lease never reported as muted");
+  f=new Fixture();var f2=f;var hung=new TaskCompletionSource<string>();f.custom=x=>{
+   if(x=="start"){f2.starts++;f2.state="recording";return hung.Task;}
+   return Task.FromResult(f2.state);};
+  await f.Toggle();Expect(f.session.Active&&f.lease.disposed==0,"missing start ACK reconciles active recorder without releasing Discord");
+  f.session.Reset(false);f=new Fixture();f2=f;int stopAttempts=0;await f.Toggle();
+  f.custom=x=>{if(x=="stop")stopAttempts++;return Task.FromResult("unavailable");};await f.session.Check();
+  Expect(stopAttempts==1&&f.lease.disposed==1&&f.warnings==1,"lost controls trigger bounded finish, release and explicit warning");
+  f=new Fixture();var pending=new TaskCompletionSource<string>();f.custom=x=>pending.Task;Task running=f.Toggle();f.session.Reset(false);pending.SetResult("idle");await running;Expect(f.lease.held==0&&f.starts==0,"late result after target change has no effect");
+ }
+ static void Helpers(){
+  int key=(int)Keys.F13;var edges=new List<bool>();Func<int,bool,bool> send=(k,up)=>{edges.Add(up);return true;};
+  int result=DiscordHold.RunLease(new StringReader("HOLD\nALIVE\n"),new StringWriter(),key,()=>true,k=>false,()=>false,send,100,1000);
+  Expect(result==0&&edges.Count==2&&!edges[0]&&edges[1],"stdin EOF releases owned key (normal exit and host crash)");
+  edges.Clear();result=DiscordHold.RunLease(new StallAfterHold(),new StringWriter(),key,()=>true,k=>false,()=>false,send,20,1000);
+  Expect(result==0&&edges.Count==2&&edges[1],"missing heartbeat releases even if UI hangs");
+  edges.Clear();result=DiscordHold.RunLease(new StringReader("HOLD\n"),new StringWriter(),key,()=>true,k=>true,()=>false,send,20,1000);
+  Expect(result!=0&&edges.Count==0,"already held key is neither pressed nor released");
+  result=DiscordHold.RunLease(new StringReader("HOLD\n"),new StringWriter(),key,()=>true,k=>false,()=>true,send,20,1000);
+  Expect(result!=0&&edges.Count==0,"physically held modifiers never injected into");
+  result=DiscordHold.RunLease(new StringReader("HOLD\n"),new StringWriter(),key,()=>false,k=>false,()=>false,send,20,1000);
+  Expect(result!=0&&edges.Count==0,"missing Discord does not inject keys");
+  result=DiscordHold.RunLease(new StringReader("HOLD\n"),new StringWriter(),key,()=>true,k=>false,()=>false,(k,up)=>false,20,1000);
+  Expect(result!=0&&edges.Count==0,"failed keydown never becomes an owned lease");
+  result=DiscordHold.RunLease(new StringReader("HOLD\n"),new StringWriter(),(int)Keys.A,()=>true,k=>false,()=>false,send,20,1000);
+  Expect(result!=0&&edges.Count==0,"helper rejects arbitrary keys");
+ }
+ static void Settings(string path){
+  var s=DictationSettings.Load(path);
+  Expect(!s.Enabled&&!s.Discord&&s.Valid(),"preferences opt out by default");s.Enabled=true;s.Discord=true;
+  Expect(s.Save(path)&&DictationSettings.Load(path).Discord&&DictationSettings.Load(path).Chord()=="Ctrl+Alt+D","settings roundtrip without touching Dot config");
+  s.Key=s.MuteKey;Expect(!s.Valid()&&!s.Save(path),"same key conflict refused");
+  s.Key=(int)Keys.F12;Expect(!s.Valid(),"reserved F12 refused");
+  s.Key=(int)Keys.A;s.Modifiers=0;Expect(!s.Valid(),"unmodified typing cannot start a global recorder");
+  File.WriteAllText(path,"{broken");s=DictationSettings.Load(path);Expect(!s.Enabled&&!s.Discord,"corrupt file falls back to disabled");
+ }
+ static int Main(string[] args){
+  try{Sessions().GetAwaiter().GetResult();Helpers();Settings(args[0]);Console.WriteLine(count+" native assertions passed");return 0;}
+  catch(Exception e){Console.Error.WriteLine(e);return 1;}
+ }
+}

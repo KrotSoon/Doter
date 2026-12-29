@@ -14,6 +14,29 @@ This is an early Windows release. The native binaries, installer extraction/upda
 4. Use the launcher shortcut to open or hide the window. To bind a Logitech mouse button, in Logi Options+ choose **Open application** and select `%LOCALAPPDATA%\\DoterPortable\\DoterLauncher.exe`. The app does not change Logitech settings automatically.
 5. Use the Doter menu → Pet to open the bundled neutral mascot, which works without extra assets. You may import your own authorized pet atlas with the documented `DoterPet.exe --import` command (see [Pet documentation](src/Pet/README.md)). No personal or third-party pet artwork is distributed.
 
+## Dictate into the selected Dot (Windows)
+
+In the chat window, open **… → Settings → Dictation shortcut and Discord**. Enable the
+global shortcut and save (default suggestion: **Ctrl+Alt+D**). The shortcut works while
+Doter is running, including when minimized. In Logi Options+, assign the same keystroke
+to your thumb button. Press once to open the selected Dot and use its **Dictate**
+microphone; press again to transcribe. Review or edit the draft and send it yourself.
+This does not start a live voice call and does not use Windows dictation. If the
+microphone is unavailable, the page layout is unrecognized, or another application
+owns the shortcut, Doter won't guess which button to press. Use the normal microphone
+permission prompt in Doter if required. Grant and test microphone access manually once before relying on Discord auto-mute; a first-time permission dialog can outlast the short start confirmation window.
+
+**Optional Discord mute** is off by default. In Discord Desktop, select **Voice Activity**
+and configure [Push to Mute](https://support.discord.com/hc/en-us/articles/217083547-How-do-I-add-different-Keybinds)
+(not Toggle Mute). Assign the same dedicated **F13–F24** key in both applications; to
+record that key in Discord on a standard keyboard, temporarily map it to a programmable
+mouse or keyboard button. Close Discord keybind settings before testing. Reserve that
+key for this purpose; don't physically hold it during dictation. Doter holds it only for
+dictation started by its own shortcut. The temporary hold expires if the host stops
+responding or exits; it does not change Discord settings or deliberately unmute anyone.
+Windows accepting a key event is not confirmation from Discord: test the binding first.
+Discord in a browser and Discord Push to Talk mode are not supported.
+
 ## What it does
 
 - A compact, freely resizable chat window with Windows minimize/restore transitions, pinning and theme adaptation.
