@@ -251,6 +251,43 @@ function suite(run, exact) {
     eq(run('probe'),'transcribing'); eq(run('stop'),'unavailable');
     markup(dot(mic+send)); eq(run('probe'),'idle'); eq(log,[]);
   });
+  check('completion and an automatic restored draft can have identical observable state; no send', () => {
+    // Origin is a fixture-side oracle, never exposed to the adapter. Both
+    // causes restore the editor via the same automatic renderer update.
+    function outcome(origin) {
+      markup(dot(mic+send));
+      const stableRoom=root;
+      const before=root.querySelector('textarea,[contenteditable="true"],[role="textbox"]');
+      const read=f=>f.value!==undefined?f.value:f.textContent;
+      eq(read(before),'');
+      let userEdits=0;
+      const count=()=>userEdits++;
+      root.addEventListener('input',count);
+      root.addEventListener('beforeinput',count);
+      const phases=[run('probe'),run('start')];
+      markup(liveRow(liveCancel+liveStop));
+      phases.push(run('probe'),run('stop'));
+      markup(liveRow(cancelTranscription+disabledToggle+finishingButton));
+      phases.push(run('probe'));
+      markup(dot(mic+send));
+      const editor=root.querySelector('textarea,[contenteditable="true"],[role="textbox"]');
+      // These represent different possible application outcomes, not a claim
+      // that the production site currently has this particular restore race.
+      const content=origin==='transcription'?'synthetic text':'synthetic text';
+      if(editor.value!==undefined) editor.value=content; else editor.textContent=content;
+      phases.push(run('probe'));
+      const sendControl=root.querySelector('[data-testid="send-button"]');
+      const observation={phases,room:stableRoom===root,newText:read(editor),userEdits,enabled:!sendControl.disabled};
+      eq(run('send'),'unavailable');eq(log,[]);
+      root.removeEventListener('input',count);
+      root.removeEventListener('beforeinput',count);
+      return observation;
+    }
+    const success=outcome('transcription'),restored=outcome('restored draft after error');
+    eq(success,restored);
+    eq(success.phases,['idle','started','recording','stopped','transcribing','idle']);
+    eq(success.newText,'synthetic text');eq(success.userEdits,0);eq(success.enabled,true);
+  });
   check('incomplete or conflicting processing controls do not establish transcribing', () => {
     markup(liveRow(cancelTranscription+disabledToggle+finishingButton,'')); eq(run('probe'),'unavailable'); eq(log,[]);
     markup(liveRow(cancelTranscription+disabledToggle+button('Завершение диктовки'))); eq(run('probe'),'unavailable'); eq(log,[]);
