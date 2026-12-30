@@ -75,22 +75,56 @@ static void DisposeFrames(Bitmap[][] set){if(set==null)return;foreach(var rr in 
 static bool HasAlpha(Bitmap image){if(image.Width!=192||image.Height!=208)return false;if(image.GetPixel(0,0).A!=0||image.GetPixel(191,0).A!=0||image.GetPixel(0,207).A!=0||image.GetPixel(191,207).A!=0)return false;for(int y=0;y<208;y++)for(int x=0;x<192;x++)if(image.GetPixel(x,y).A>0)return true;return false;}
 // Original geometric fallback mascot. No bundled platform assets or account data.
 static Bitmap MakeFrame(int row,int col){var b=new Bitmap(192,208,PixelFormat.Format32bppPArgb);using(var g=Graphics.FromImage(b)){g.Clear(Color.Transparent);g.SmoothingMode=SmoothingMode.AntiAlias;double phase=2*Math.PI*col/Counts[row];int bounce=(int)Math.Round(Math.Sin(phase)*5);if(row==1||row==2)bounce*=2;int y=38+bounce;using(var shadow=new SolidBrush(Color.FromArgb(60,0,0,0)))g.FillEllipse(shadow,40,170,113,15);using(var body=RoundRect(new Rectangle(31,y,130,117),34))using(var fill=new SolidBrush(Color.FromArgb(64,148,142)))using(var edge=new Pen(Color.FromArgb(215,237,232),3)){g.FillPath(fill,body);g.DrawPath(edge,body);}using(var pen=new Pen(Color.FromArgb(89,180,167),11)){pen.StartCap=LineCap.Round;pen.EndCap=LineCap.Round;g.DrawLine(pen,46,y+105,40,y+120);g.DrawLine(pen,139,y+105,145,y+120);}using(var face=RoundRect(new Rectangle(55,y+25,88,60),22))using(var bg=new SolidBrush(Color.FromArgb(28,48,54)))g.FillPath(bg,face);using(var light=new SolidBrush(Color.FromArgb(228,248,241))){int look=row==2?-8:8;int blink=(row==0&&col==4)?3:14;g.FillEllipse(light,76+look,y+43,13,blink);g.FillEllipse(light,108+look,y+43,13,blink);}using(var accent=new SolidBrush(Color.FromArgb(234,177,93)))g.FillEllipse(accent,96,y+105,10,10);}return b;}
-static Icon MakeIcon(){using(var frame=MakeFrame(0,0))return IconFromFrame(frame);}
-static Bitmap IconBitmap(Bitmap frame){
- var small=new Bitmap(64,64,PixelFormat.Format32bppArgb);
- using(var g=Graphics.FromImage(small)){
-  g.Clear(Color.Transparent);g.CompositingMode=CompositingMode.SourceCopy;g.InterpolationMode=InterpolationMode.HighQualityBicubic;
-  float scale=Math.Min(64f/frame.Width,64f/frame.Height);float w=frame.Width*scale,h=frame.Height*scale;
-  g.DrawImage(frame,new RectangleF((64-w)/2,(64-h)/2,w,h));
+static readonly int[] IconSizes={16,24,32,48,64,256};
+static Rectangle VisibleBounds(Bitmap frame){
+ int left=frame.Width,top=frame.Height,right=-1,bottom=-1;
+ for(int y=0;y<frame.Height;y++)for(int x=0;x<frame.Width;x++)if(frame.GetPixel(x,y).A>=8){left=Math.Min(left,x);top=Math.Min(top,y);right=Math.Max(right,x);bottom=Math.Max(bottom,y);}
+ if(right<left||bottom<top)throw new InvalidDataException("No visible pet icon pixels");
+ return Rectangle.FromLTRB(left,top,right+1,bottom+1);
+}
+static Bitmap IconBitmap(Bitmap frame){return IconBitmap(frame,64);}
+static Bitmap IconBitmap(Bitmap frame,int size){
+ var bounds=VisibleBounds(frame);int padding=Math.Max(1,size/32),available=size-padding*2;
+ float scale=Math.Min((float)available/bounds.Width,(float)available/bounds.Height);
+ int w=Math.Max(1,(int)Math.Round(bounds.Width*scale)),h=Math.Max(1,(int)Math.Round(bounds.Height*scale));
+ var small=new Bitmap(size,size,PixelFormat.Format32bppArgb);
+ using(var g=Graphics.FromImage(small))using(var imageAttributes=new ImageAttributes()){
+  g.Clear(Color.Transparent);g.CompositingMode=CompositingMode.SourceCopy;g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
+  imageAttributes.SetWrapMode(WrapMode.TileFlipXY);
+  g.DrawImage(frame,new Rectangle((size-w)/2,(size-h)/2,w,h),bounds.X,bounds.Y,bounds.Width,bounds.Height,GraphicsUnit.Pixel,imageAttributes);
  }
  return small;
 }
-static Icon IconFromFrame(Bitmap frame){using(var small=IconBitmap(frame)){IntPtr h=small.GetHicon();try{using(var i=Icon.FromHandle(h))return (Icon)i.Clone();}finally{DestroyIcon(h);}}}
+static byte[] IconDib(Bitmap image){
+ int n=image.Width,andStride=((n+31)/32)*4;
+ using(var stream=new MemoryStream())using(var w=new BinaryWriter(stream)){
+  w.Write(40);w.Write(n);w.Write(n*2);w.Write((ushort)1);w.Write((ushort)32);w.Write(0);w.Write(n*n*4);w.Write(0);w.Write(0);w.Write(0);w.Write(0);
+  // Straight 32-bit BGRA, bottom-up. Never GetHicon/Save, which can quantize
+  // partially transparent artwork to a 4-bit palette and a binary mask.
+  for(int y=n-1;y>=0;y--)for(int x=0;x<n;x++){Color c=image.GetPixel(x,y);w.Write(c.B);w.Write(c.G);w.Write(c.R);w.Write(c.A);}
+  for(int y=n-1;y>=0;y--){var mask=new byte[andStride];for(int x=0;x<n;x++)if(image.GetPixel(x,y).A==0)mask[x/8]|=(byte)(0x80>>(x%8));w.Write(mask);}
+  w.Flush();return stream.ToArray();
+ }
+}
+static byte[] BuildIco(Bitmap frame){
+ var payloads=new byte[IconSizes.Length][];
+ for(int i=0;i<IconSizes.Length;i++)using(var image=IconBitmap(frame,IconSizes[i])){
+  if(IconSizes[i]==256){using(var png=new MemoryStream()){image.Save(png,ImageFormat.Png);payloads[i]=png.ToArray();}}
+  else payloads[i]=IconDib(image);
+ }
+ using(var stream=new MemoryStream())using(var w=new BinaryWriter(stream)){
+  w.Write((ushort)0);w.Write((ushort)1);w.Write((ushort)IconSizes.Length);
+  int offset=6+16*IconSizes.Length;
+  for(int i=0;i<IconSizes.Length;i++){int n=IconSizes[i];w.Write((byte)(n==256?0:n));w.Write((byte)(n==256?0:n));w.Write((byte)0);w.Write((byte)0);w.Write((ushort)1);w.Write((ushort)32);w.Write(payloads[i].Length);w.Write(offset);offset+=payloads[i].Length;}
+  foreach(var payload in payloads)w.Write(payload);w.Flush();return stream.ToArray();
+ }
+}
+static Icon IconFromFrame(Bitmap frame){using(var input=new MemoryStream(BuildIco(frame),false))return new Icon(input,SystemInformation.SmallIconSize.Width,SystemInformation.SmallIconSize.Height);}
 static void AtomicFile(string stage,string dest){if(File.Exists(dest))File.Replace(stage,dest,null);else File.Move(stage,dest);}
 static void WriteIcon(string data,Bitmap frame){
  string target=Path.Combine(data,"pet-icon.ico");if(File.Exists(target)&&(File.GetAttributes(target)&FileAttributes.ReparsePoint)!=0)throw new IOException("Icon target is a reparse point");
  string stage=Path.Combine(data,"pet-icon-"+Guid.NewGuid().ToString("N")+".tmp");
- try{using(var icon=IconFromFrame(frame))using(var stream=new FileStream(stage,FileMode.CreateNew,FileAccess.Write,FileShare.None))icon.Save(stream);
+ try{using(var stream=new FileStream(stage,FileMode.CreateNew,FileAccess.Write,FileShare.None)){byte[] ico=BuildIco(frame);stream.Write(ico,0,ico.Length);}
   using(var stream=File.OpenRead(stage))using(var icon=new Icon(stream)){if(icon.Width<=0||icon.Height<=0)throw new InvalidDataException("Invalid icon");}
   AtomicFile(stage,Path.Combine(data,"pet-icon.ico"));
  }finally{if(File.Exists(stage))File.Delete(stage);}
@@ -282,19 +316,49 @@ int passed=0;foreach(bool check in orientation)if(check)passed++;
 if(passed!=orientation.Length)throw new InvalidDataException("Inward orientation test failed");
 int z,alpha,sp;bool bar;Point? pos;ParsePrefs(SerializePrefs(132,70,150,false,new Point(-333,710)),out z,out alpha,out sp,out bar,out pos);bool roundTrip=z==132&&alpha==70&&sp==150&&!bar&&pos.HasValue&&pos.Value==new Point(-333,710);ParsePrefs("size=999\nopacity=-10\nspeed=bad\nquickbar=1",out z,out alpha,out sp,out bar,out pos);if(!roundTrip||z!=160||alpha!=25||sp!=100||!bar||pos.HasValue)throw new InvalidDataException("Prefs test failed");
 if(Items.Length!=3||ContextHit(new Point(45,40))!=13||ContextHit(new Point(45,70))!=14||ContextHit(new Point(45,102))!=15||ContextHit(new Point(45,153))!=-1||ContextHit(new Point(10,40))!=-1)throw new InvalidDataException("Context menu row test failed"); var warm=NativePrewarmInfo();if(warm.Arguments!="--prewarm"||warm.UseShellExecute||!warm.CreateNoWindow||warm.WindowStyle!=ProcessWindowStyle.Hidden||warm.FileName!=Path.Combine(Native,"DoterNative.exe")||warm.WorkingDirectory!=Native)throw new InvalidDataException("Prewarm launch test failed"); RunAtlasSelfTest(); RunPetIconSelfTest();}
+static void TestTrueColorIcon(){
+ using(var image=new Bitmap(192,208,PixelFormat.Format32bppArgb)){
+  using(var g=Graphics.FromImage(image)){g.Clear(Color.Transparent);using(var yellow=new SolidBrush(Color.FromArgb(253,252,191,12)))g.FillRectangle(yellow,24,28,144,152);using(var teal=new SolidBrush(Color.FromArgb(240,29,133,187)))g.FillRectangle(teal,73,55,50,45);}
+  byte[] bytes=BuildIco(image);using(var input=new MemoryStream(bytes,false))using(var reader=new BinaryReader(input)){
+   if(reader.ReadUInt16()!=0||reader.ReadUInt16()!=1||reader.ReadUInt16()!=IconSizes.Length)throw new InvalidDataException("ICO directory");
+   for(int i=0;i<IconSizes.Length;i++){
+    int size=IconSizes[i],n=reader.ReadByte();if(n!=(size==256?0:size)||reader.ReadByte()!=n||reader.ReadByte()!=0||reader.ReadByte()!=0||reader.ReadUInt16()!=1||reader.ReadUInt16()!=32)throw new InvalidDataException("ICO directory not 32 bpp");
+    int length=reader.ReadInt32(),offset=reader.ReadInt32();if(length<=0||offset<6+IconSizes.Length*16||offset+length>bytes.Length)throw new InvalidDataException("ICO entry bounds");
+    int strong=0,colored=0;
+    if(size<256){
+     if(BitConverter.ToInt32(bytes,offset)!=40||BitConverter.ToInt16(bytes,offset+14)!=32)throw new InvalidDataException("ICO DIB not 32 bpp");
+     for(int k=offset+40;k<offset+40+size*size*4;k+=4){if(bytes[k+3]>=240){strong++;if(bytes[k+2]>=240&&bytes[k+1]>175&&bytes[k+1]<210&&bytes[k]>5&&bytes[k]<30)colored++;}}
+    }else{
+     using(var png=new MemoryStream(bytes,offset,length,false))using(var bitmap=new Bitmap(png)){
+      if(bitmap.Width!=size||bitmap.Height!=size||bitmap.RawFormat.Guid!=ImageFormat.Png.Guid)throw new InvalidDataException("ICO PNG payload");
+      for(int y=0;y<size;y++)for(int x=0;x<size;x++){Color c=bitmap.GetPixel(x,y);if(c.A>=240){strong++;if(c.R>=240&&c.G>175&&c.G<210&&c.B>5&&c.B<30)colored++;}}
+     }
+    }
+    if(strong<size*size/3||colored<size*size/4)throw new InvalidDataException("ICO quantized or lost partially opaque color at "+size);
+    // Framework Icon may select 64px instead of 256px PNG; PNG itself was decoded above.
+    if(size<256)using(var iconStream=new MemoryStream(bytes,false))using(var icon=new Icon(iconStream,size,size))using(var decoded=icon.ToBitmap()){
+     if(decoded.Width!=size||decoded.Height!=size||decoded.GetPixel(0,0).A!=0)throw new InvalidDataException("Windows ICO decode at "+size);
+     int decodedSolid=0;for(int y=0;y<size;y++)for(int x=0;x<size;x++)if(decoded.GetPixel(x,y).A>=240)decodedSolid++;
+     if(decodedSolid<size*size/3)throw new InvalidDataException("Windows ICO loses visible pixels at "+size);
+    }
+   }
+  }
+ }
+}
 static void RunPetIconSelfTest(){
+ TestTrueColorIcon();
  foreach(bool ru in new[]{false,true}){string request=PetSyncRequest.Text(ru);if(!request.Contains("avatar_type")||!request.Contains("pet_id")||!request.Contains("Work Pets"))throw new InvalidDataException("Selected profile pet request missing exact ID guard");}
  string data=Path.Combine(Path.GetTempPath(),"DoterPetIcon-test-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(data);
  string source=Path.Combine(data,"source.png");
  try{
   using(var frame=new Bitmap(192,208,PixelFormat.Format32bppArgb)){
    using(var g=Graphics.FromImage(frame)){g.Clear(Color.Transparent);g.FillRectangle(Brushes.Blue,48,20,96,168);}
-   using(var scaled=IconBitmap(frame)){if(scaled.GetPixel(0,0).A!=0||scaled.GetPixel(32,32).B<100||scaled.GetPixel(5,32).A!=0)throw new InvalidDataException("Icon alpha/aspect test failed");}
+   using(var scaled=IconBitmap(frame)){var bounds=VisibleBounds(scaled);if(scaled.GetPixel(0,0).A!=0||scaled.GetPixel(32,32).B<100||Math.Abs((double)bounds.Width/bounds.Height-96.0/168)>0.08)throw new InvalidDataException("Icon alpha/aspect test failed");}
   }
   using(var sheet=new Bitmap(1536,1872,PixelFormat.Format32bppPArgb)){using(var g=Graphics.FromImage(sheet)){g.Clear(Color.Transparent);for(int r=0;r<9;r++)for(int c=0;c<Counts[r];c++)using(var cell=MakeFrame(r,c))g.DrawImageUnscaled(cell,c*192,r*208);}sheet.Save(source,ImageFormat.Png);}
   ImportAtlasTo(source,data);
   string ico=Path.Combine(data,"pet-icon.ico"),atlas=Path.Combine(data,"pet-atlas.png");
-  using(var stream=File.OpenRead(ico))using(var icon=new Icon(stream))using(var image=icon.ToBitmap()){if(icon.Width!=64||icon.Height!=64||image.GetPixel(0,0).A!=0)throw new InvalidDataException("Stored icon invalid");}
+  using(var stream=File.OpenRead(ico))using(var icon=new Icon(stream,64,64))using(var image=icon.ToBitmap()){if(icon.Width!=64||icon.Height!=64||image.GetPixel(0,0).A!=0)throw new InvalidDataException("Stored icon invalid");}
   string before=Convert.ToBase64String(File.ReadAllBytes(ico));string atlasBefore=Convert.ToBase64String(File.ReadAllBytes(atlas));
   string bad=Path.Combine(data,"bad.png");using(var image=new Bitmap(32,32))image.Save(bad,ImageFormat.Png);
   bool rejected=false;try{ImportAtlasTo(bad,data);}catch(InvalidDataException){rejected=true;}
@@ -302,7 +366,7 @@ static void RunPetIconSelfTest(){
   File.Delete(bad);
   // A second v2 import changes both atlas and the actual idle-frame icon;
   // an old cloned runtime icon holds no file lock during replacement.
-  Icon oldIcon;using(var input=File.OpenRead(ico))using(var loaded=new Icon(input))oldIcon=(Icon)loaded.Clone();
+  Icon oldIcon;using(var input=File.OpenRead(ico))using(var loaded=new Icon(input,64,64))oldIcon=(Icon)loaded.Clone();
   try{
    string second=Path.Combine(data,"second.png");
    using(var sheet=new Bitmap(1536,2288,PixelFormat.Format32bppPArgb)){using(var g=Graphics.FromImage(sheet)){g.Clear(Color.Transparent);for(int r=0;r<11;r++)for(int c=0;c<Counts[r];c++)using(var cell=MakeFrame(r,c))g.DrawImageUnscaled(cell,c*192,r*208);g.FillRectangle(Brushes.Blue,80,40,30,30);}sheet.Save(second,ImageFormat.Png);}
@@ -317,7 +381,7 @@ static void RunPetIconSelfTest(){
     worker.Join();if(workerError!=null||!workerRead)throw new InvalidDataException("Concurrent refresh did not read committed v2 atlas",workerError);
    }
    if(before==Convert.ToBase64String(File.ReadAllBytes(ico))||atlasBefore==Convert.ToBase64String(File.ReadAllBytes(atlas)))throw new InvalidDataException("Reload icon did not change");
-   using(var input=File.OpenRead(ico))using(var fresh=new Icon(input)){if(fresh.Width!=oldIcon.Width||fresh.Height!=oldIcon.Height)throw new InvalidDataException("Reload icon dimensions changed");}
+   using(var input=File.OpenRead(ico))using(var fresh=new Icon(input,64,64)){if(fresh.Width!=oldIcon.Width||fresh.Height!=oldIcon.Height)throw new InvalidDataException("Reload icon dimensions changed");}
    if(!File.Exists(second))throw new InvalidDataException("Import changed source");
   }finally{oldIcon.Dispose();if(File.Exists(Path.Combine(data,"second.png")))File.Delete(Path.Combine(data,"second.png"));}
   ResetPetAssets(data,false);if(!File.Exists(source))throw new InvalidDataException("Reset removed original");
@@ -325,5 +389,5 @@ static void RunPetIconSelfTest(){
  }finally{foreach(string file in new[]{source,Path.Combine(data,"bad.png"),Path.Combine(data,"pet-atlas.png"),Path.Combine(data,"pet-icon.ico")})if(File.Exists(file))File.Delete(file);Directory.Delete(data,false);}
 }
 static void RunAtlasSelfTest(){string temp=Path.Combine(Path.GetTempPath(),"DoterPortablePet-"+Guid.NewGuid().ToString("N")+".png");try{foreach(int rows in new[]{9,11}){using(var sheet=new Bitmap(1536,rows*208,PixelFormat.Format32bppPArgb)){using(var g=Graphics.FromImage(sheet)){g.Clear(Color.Transparent);for(int r=0;r<rows;r++)for(int c=0;c<Counts[r];c++)using(var cell=MakeFrame(r,c))g.DrawImageUnscaled(cell,c*192,r*208);}sheet.Save(temp,ImageFormat.Png);}Bitmap[][] f,m;int count=ReadAtlas(temp,out f,out m);DisposeFrames(f);DisposeFrames(m);if(count!=(rows==9?57:73))throw new InvalidDataException("Atlas count mismatch");File.Delete(temp);}using(var bad=new Bitmap(32,32))bad.Save(temp,ImageFormat.Png);bool rejected=false;try{Bitmap[][] f,m;ReadAtlas(temp,out f,out m);DisposeFrames(f);DisposeFrames(m);}catch(InvalidDataException){rejected=true;}if(!rejected)throw new InvalidDataException("Bad atlas accepted");}finally{if(File.Exists(temp))File.Delete(temp);}}
-[STAThread]static int Main(string[] args){if(args.Length==2&&args[0]=="--export-icon"){try{using(var icon=MakeIcon())using(var stream=new FileStream(args[1],FileMode.Create,FileAccess.Write,FileShare.None))icon.Save(stream);return 0;}catch{return 3;}}if(args.Length>0&&args[0]=="--selftest"){try{SelfTest();return 0;}catch{return 1;}}if(args.Length==2&&args[0]=="--import"){try{ImportAtlas(args[1]);return 0;}catch{return 2;}}Directory.CreateDirectory(Data);if(args.Length==3&&args[0]=="--position"){int x,y;if(int.TryParse(args[1],out x)&&int.TryParse(args[2],out y))startPosition=new Point(x,y);}using(var mutex=new Mutex(false,Key)){if(!mutex.WaitOne(0)){try{using(var ev=EventWaitHandle.OpenExisting(Key+"Show"))ev.Set();}catch{}return 0;}using(var ev=new EventWaitHandle(false,EventResetMode.AutoReset,Key+"Show"))using(var toggle=new EventWaitHandle(false,EventResetMode.AutoReset,"Local\\DoterPortablePetV1Toggle"))using(var reload=new EventWaitHandle(false,EventResetMode.AutoReset,"Local\\DoterPortablePetV1Reload")){PrewarmNativeHost();SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);Application.Run(new Pet(ev,toggle,reload));}mutex.ReleaseMutex();}return 0;}
+[STAThread]static int Main(string[] args){if(args.Length==2&&args[0]=="--export-icon"){try{using(var frame=MakeFrame(0,0))File.WriteAllBytes(args[1],BuildIco(frame));return 0;}catch{return 3;}}if(args.Length>0&&args[0]=="--selftest"){try{SelfTest();return 0;}catch{return 1;}}if(args.Length==2&&args[0]=="--import"){try{ImportAtlas(args[1]);return 0;}catch{return 2;}}Directory.CreateDirectory(Data);if(args.Length==3&&args[0]=="--position"){int x,y;if(int.TryParse(args[1],out x)&&int.TryParse(args[2],out y))startPosition=new Point(x,y);}using(var mutex=new Mutex(false,Key)){if(!mutex.WaitOne(0)){try{using(var ev=EventWaitHandle.OpenExisting(Key+"Show"))ev.Set();}catch{}return 0;}using(var ev=new EventWaitHandle(false,EventResetMode.AutoReset,Key+"Show"))using(var toggle=new EventWaitHandle(false,EventResetMode.AutoReset,"Local\\DoterPortablePetV1Toggle"))using(var reload=new EventWaitHandle(false,EventResetMode.AutoReset,"Local\\DoterPortablePetV1Reload")){PrewarmNativeHost();SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);Application.Run(new Pet(ev,toggle,reload));}mutex.ReleaseMutex();}return 0;}
 }
