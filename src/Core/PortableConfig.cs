@@ -38,6 +38,7 @@ internal static class PortableConfig {
  public static bool IsRussian(){try{return String.Equals(File.ReadAllText(Path.Combine(Data,"language.txt")).Trim(),"ru",StringComparison.OrdinalIgnoreCase);}catch{return false;}}
  public static string Text(string en,string ru){return IsRussian()?ru:en;}
  // Pure validation: no profile, account or filesystem access. Only a confirmed, loaded page may be selected.
+ internal static bool ReopenSelectionAllowed(bool existing,string canonical,string previous){return !existing||(!String.IsNullOrEmpty(previous)&&String.Equals(canonical,previous,StringComparison.Ordinal));}
  public static bool TrySelection(Uri uri,bool navigationReady,bool confirmed,out string id,out string canonical){id=null;canonical=null;string valid;if(!navigationReady||!confirmed||!TryTarget(uri,out valid))return false;id=valid;canonical="https://chatgpt.com/dots?id="+Uri.EscapeDataString(valid);return true;}
  public static bool SaveSelection(Uri uri,bool guard,bool usage){string id,canonical;if(!TrySelection(uri,true,true,out id,out canonical))return false;try{Directory.CreateDirectory(Data);var data=new Dictionary<string,object>{{"url",canonical},{"suppressDesktopNotifications",guard},{"showCodexUsageSameAccount",usage}};string temp=Config+"."+Guid.NewGuid().ToString("N")+".tmp";try{File.WriteAllText(temp,new JavaScriptSerializer().Serialize(data));if(File.Exists(Config))File.Replace(temp,Config,null);else File.Move(temp,Config);}finally{if(File.Exists(temp))File.Delete(temp);}Id=id;Url=canonical;Guard=guard;Usage=usage;return true;}catch{return false;}}
  internal static bool RequiresRestart(string appliedId,bool appliedGuard,string selectedId,bool selectedGuard){
@@ -195,6 +196,7 @@ internal static class PortableConfig {
   string[] no={"https://chatgpt.com.evil.example/dots?id="+test,"http://chatgpt.com/dots?id="+test,"https://chatgpt.com:444/dots?id="+test,"https://x@chatgpt.com/dots?id="+test,"https://chatgpt.com/dots?id="+test+"&id=other","https://chatgpt.com/dots/"+test+"?id=other","https://chatgpt.com/c/"+test,"https://chatgpt.com/dots/other","https://chatgpt.com/dots/"+test+"/child","https://chatgpt.com/dots?id=%27%3Balert(1)"};
   foreach(string x in yes)if(!TryTarget(new Uri(x),out id)||id!=test||!IsTarget(new Uri(x)))return 1;
   foreach(string x in no)if(IsTarget(new Uri(x)))return 2; string canonical;Uri route=new Uri(yes[0]);if(TrySelection(route,false,true,out id,out canonical)||TrySelection(route,true,false,out id,out canonical)||TrySelection(new Uri("https://chatgpt.com/dots"),true,true,out id,out canonical)||TrySelection(new Uri(no[0]),true,true,out id,out canonical))return 3;if(!TrySelection(new Uri(yes[1]),true,true,out id,out canonical)||id!=test||canonical!=yes[0])return 4;
+  if(!ReopenSelectionAllowed(true,yes[0],yes[0])||ReopenSelectionAllowed(true,yes[0],"https://chatgpt.com/dots?id=another")||!ReopenSelectionAllowed(false,yes[0],null))return 6;
   if(RequiresRestart(test,false,test,false)||!RequiresRestart(test,false,"another",false)||!RequiresRestart(test,false,test,true))return 5;
   return 0;
  }

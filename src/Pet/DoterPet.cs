@@ -66,7 +66,7 @@ Pet(EventWaitHandle signal,EventWaitHandle toggle,EventWaitHandle reload){
 showEvent=signal;toggleEvent=toggle;reloadEvent=reload;Text="Дотер — питомец";FormBorderStyle=FormBorderStyle.None;TopMost=true;ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;AutoScaleMode=AutoScaleMode.None;Size=new Size(CW,CH);
 LoadFrames();ReadPrefs();SetPetRect();Rectangle a=Screen.PrimaryScreen.WorkingArea;Location=startPosition.HasValue?startPosition.Value:savedPosition.HasValue?savedPosition.Value:new Point(a.Right-CW+petRect.Left-8,a.Bottom-barRect.Bottom-5);ClampPet();UpdateFacing();
 trayMenu=new ContextMenuStrip();trayMenu.Items.Add("Open "+Label(),null,(s,e)=>SendHost("Show"));trayMenu.Items.Add("Показать питомца",null,(s,e)=>{userHidden=false;RefreshVisibility();});trayMenu.Items.Add("Настройки внешнего вида",null,(s,e)=>{userHidden=false;RefreshVisibility();OpenMenu(true);});trayMenu.Items.Add("Скрыть питомца",null,(s,e)=>{userHidden=true;if(menu)CloseMenu();RefreshVisibility();});trayMenu.Items.Add("Выход",null,(s,e)=>Close());
-tray=new NotifyIcon();tray.Text="Дотер — питомец";tray.ContextMenuStrip=trayMenu;ownedTrayIcon=IconFromFrame(frames[0][0]);tray.Icon=ownedTrayIcon;tray.Visible=true;tray.DoubleClick+=(s,e)=>SendHost("Show");RefreshPetIcon();trayMenu.Items.Insert(3,new ToolStripMenuItem(L("Pet artwork…","Питомец…"),null,(s,e)=>ManagePetAssets()));
+tray=new NotifyIcon();tray.Text="Дотер — питомец";tray.ContextMenuStrip=trayMenu;ownedTrayIcon=IconFromFrame(frames[0][0]);tray.Icon=ownedTrayIcon;tray.Visible=true;tray.DoubleClick+=(s,e)=>SendHost("Show");try{RefreshPetIcon();}catch{}trayMenu.Items.Insert(3,new ToolStripMenuItem(L("Pet artwork…","Питомец…"),null,(s,e)=>ManagePetAssets()));
 MouseDown+=Down;MouseMove+=MovePet;MouseUp+=Up;
 timer.Interval=60;timer.Tick+=(s,e)=>OnTick();Shown+=(s,e)=>{overFullscreen=Fullscreen();RefreshVisibility();Render();timer.Start();};
 FormClosed+=(s,e)=>{timer.Stop();tray.Visible=false;tray.Dispose();if(ownedTrayIcon!=null)ownedTrayIcon.Dispose();DisposeFrames(frames);DisposeFrames(mirrored);};
@@ -113,10 +113,32 @@ static void UpdateInstalledShortcut(bool custom){
   finally{if(link!=null&&Marshal.IsComObject(link))Marshal.FinalReleaseComObject(link);if(shell!=null&&Marshal.IsComObject(shell))Marshal.FinalReleaseComObject(shell);}
  }catch{}
 }
-void RefreshPetIcon(){
- var next=IconFromFrame(frames[0][0]);var old=ownedTrayIcon;tray.Icon=next;ownedTrayIcon=next;if(old!=null)old.Dispose();
- bool custom=File.Exists(Path.Combine(Data,"pet-atlas.png"));
- try{if(custom)WriteIcon(Data,frames[0][0]);else DeleteOwnAsset(Data,"pet-icon.ico");UpdateInstalledShortcut(custom);}catch{}
+static int ReadCommittedAndDeriveIcon(string data,out Bitmap[][] f,out Bitmap[][] m){
+ // Caller holds the directory mutex across read, derivation and publication.
+ f=m=null;
+ try{
+  string atlas=Path.Combine(data,"pet-atlas.png");bool custom=File.Exists(atlas);
+  int count=custom?ReadAtlas(atlas,out f,out m):MakeFallback(out f,out m);
+  if(custom)WriteIcon(data,f[0][0]);else DeleteOwnAsset(data,"pet-icon.ico");
+  return count;
+ }catch{DisposeFrames(f);DisposeFrames(m);f=m=null;throw;}
+}
+int RefreshPetIcon(bool wait=true){
+ using(var lease=wait?PetAssetMutex.Acquire(Data):PetAssetMutex.TryAcquire(Data,0)){
+  if(lease==null)return -1;
+  Bitmap[][] nf=null,nm=null;Icon next=null;
+  try{
+   int count=ReadCommittedAndDeriveIcon(Data,out nf,out nm);
+   next=IconFromFrame(nf[0][0]);tray.Icon=next;
+   var old=ownedTrayIcon;ownedTrayIcon=next;next=null;if(old!=null)old.Dispose();
+   var oldf=frames;var oldm=mirrored;frames=nf;mirrored=nm;nf=nm=null;DisposeFrames(oldf);DisposeFrames(oldm);
+   UpdateInstalledShortcut(File.Exists(Path.Combine(Data,"pet-atlas.png")));
+   return count;
+  }finally{if(next!=null)next.Dispose();DisposeFrames(nf);DisposeFrames(nm);}
+ }
+}
+static void ResetPetAssets(string data,bool shortcut){
+ using(var lease=PetAssetMutex.Acquire(data)){DeleteOwnAsset(data,"pet-atlas.png");DeleteOwnAsset(data,"pet-icon.ico");if(shortcut)UpdateInstalledShortcut(false);}
 }
 static void DeleteOwnAsset(string data,string name){
  if(name!="pet-atlas.png"&&name!="pet-icon.ico")throw new ArgumentException("Not a pet asset");
@@ -126,6 +148,7 @@ static int MakeFallback(out Bitmap[][] f,out Bitmap[][] m){f=new Bitmap[11][];m=
 static int ReadAtlas(string path,out Bitmap[][] f,out Bitmap[][] m){f=m=null;using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)){if(stream.Length<24||stream.Length>32L*1024*1024)throw new InvalidDataException("Atlas size invalid");byte[] header=new byte[24];if(stream.Read(header,0,24)!=24||header[0]!=137||header[1]!=80||header[2]!=78||header[3]!=71||header[4]!=13||header[5]!=10||header[6]!=26||header[7]!=10||header[12]!=73||header[13]!=72||header[14]!=68||header[15]!=82||header[16]!=0||header[17]!=0||header[18]!=6||header[19]!=0||header[20]!=0||header[21]!=0||!((header[22]==7&&header[23]==80)||(header[22]==8&&header[23]==240)))throw new InvalidDataException("Invalid PNG dimensions");stream.Position=0;using(var image=Image.FromStream(stream,true,true)){if(image.RawFormat.Guid!=ImageFormat.Png.Guid||image.Width!=1536||(image.Height!=1872&&image.Height!=2288))throw new InvalidDataException("Expected PNG atlas 1536x1872 or 1536x2288");int rows=image.Height/208;var nf=new Bitmap[rows][];var nm=new Bitmap[rows][];int n=0;try{for(int r=0;r<rows;r++){nf[r]=new Bitmap[Counts[r]];nm[r]=new Bitmap[Counts[r]];for(int c=0;c<Counts[r];c++){var cell=new Bitmap(192,208,PixelFormat.Format32bppPArgb);nf[r][c]=cell;using(var g=Graphics.FromImage(cell)){g.CompositingMode=CompositingMode.SourceCopy;g.DrawImage(image,new Rectangle(0,0,192,208),new Rectangle(c*192,r*208,192,208),GraphicsUnit.Pixel);}if(!HasAlpha(cell))throw new InvalidDataException("Invalid or opaque frame "+r+"-"+c);nm[r][c]=(Bitmap)cell.Clone();nm[r][c].RotateFlip(RotateFlipType.RotateNoneFlipX);n++;}}f=nf;m=nm;return n;}catch{DisposeFrames(nf);DisposeFrames(nm);throw;}}}}
 static int ReadProfileFrames(out Bitmap[][] f,out Bitmap[][] m){string path=Path.Combine(Data,"pet-atlas.png");return File.Exists(path)?ReadAtlas(path,out f,out m):MakeFallback(out f,out m);}
 static void ImportAtlasTo(string source,string data){
+ using(var lease=PetAssetMutex.Acquire(data)){
  Directory.CreateDirectory(data);if((File.GetAttributes(data)&FileAttributes.ReparsePoint)!=0)throw new IOException("Pet data directory is a reparse point");string dest=Path.Combine(data,"pet-atlas.png"),stage=Path.Combine(data,"pet-atlas-"+Guid.NewGuid().ToString("N")+".tmp"),backup=Path.Combine(data,"pet-atlas-"+Guid.NewGuid().ToString("N")+".bak");
  Bitmap[][] f=null,m=null;bool replaced=false,hadOld=false;
  try{
@@ -138,8 +161,9 @@ static void ImportAtlasTo(string source,string data){
   try{WriteIcon(data,f[0][0]);}
   catch{if(hadOld&&File.Exists(backup))File.Replace(backup,dest,null);else if(!hadOld&&File.Exists(dest))File.Delete(dest);replaced=false;throw;}
  }finally{DisposeFrames(f);DisposeFrames(m);if(File.Exists(stage))File.Delete(stage);if(replaced&&File.Exists(backup))File.Delete(backup);}
+ }
 }
-static void ImportAtlas(string source){ImportAtlasTo(source,Data);UpdateInstalledShortcut(true);try{using(var ev=EventWaitHandle.OpenExisting(Key+"Reload"))ev.Set();}catch(WaitHandleCannotBeOpenedException){}}
+static void ImportAtlas(string source){using(var lease=PetAssetMutex.Acquire(Data)){ImportAtlasTo(source,Data);UpdateInstalledShortcut(true);}try{using(var ev=EventWaitHandle.OpenExisting(Key+"Reload"))ev.Set();}catch(WaitHandleCannotBeOpenedException){}}
 static string SyncRequest(){return PetSyncRequest.Text(L("en","ru")=="ru");}
 void ShowSyncRequest(IWin32Window owner){
  using(var dialog=new Form{Text=L("Sync through your Dot","Синхронизация через Дота"),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,ClientSize=new Size(500,320),Font=new Font("Segoe UI",10)}){
@@ -170,14 +194,15 @@ void ManagePetAssets(){
   };
   reset.Click+=(s,e)=>{
    if(MessageBox.Show(dialog,L("Remove the imported local atlas and icon? The original PNG is not touched.","Удалить только локальную копию атласа и иконку? Исходный PNG останется без изменений."),"Doter",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
-   try{DeleteOwnAsset(Data,"pet-atlas.png");DeleteOwnAsset(Data,"pet-icon.ico");ReloadFrames();reset.Enabled=false;note.Text=L("Neutral mascot restored.","Стандартный питомец восстановлен.");}
+   try{ResetPetAssets(Data,true);ReloadFrames();reset.Enabled=false;note.Text=L("Neutral mascot restored.","Стандартный питомец восстановлен.");}
    catch{MessageBox.Show(dialog,L("Could not reset the local pet files.","Не удалось удалить локальные файлы питомца."),"Doter",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
   };
   rows.Controls.Add(note);rows.Controls.Add(sync);rows.Controls.Add(import);rows.Controls.Add(reset);rows.Controls.Add(done);dialog.Controls.Add(rows);dialog.CancelButton=done;dialog.ShowDialog(this);
  }
 }
-void LoadFrames(){try{ReadProfileFrames(out frames,out mirrored);}catch{MakeFallback(out frames,out mirrored);}}
-void ReloadFrames(){Bitmap[][] nf=null,nm=null;try{int count=ReadProfileFrames(out nf,out nm);var oldf=frames;var oldm=mirrored;frames=nf;mirrored=nm;nf=nm=null;DisposeFrames(oldf);DisposeFrames(oldm);lastPaint=-1;tray.Text=Label()+" - pet";RefreshPetIcon();Render();File.WriteAllText(Path.Combine(Data,"pet-reload-result.txt"),"PASS "+count+" validated frames "+DateTime.Now.ToString("o"));}catch{DisposeFrames(nf);DisposeFrames(nm);try{File.WriteAllText(Path.Combine(Data,"pet-reload-result.txt"),"FAIL - invalid or unreadable local atlas "+DateTime.Now.ToString("o"));}catch{}}}
+void LoadFrames(){try{using(var lease=PetAssetMutex.Acquire(Data))ReadProfileFrames(out frames,out mirrored);}catch{MakeFallback(out frames,out mirrored);}}
+bool reloadPending;
+void ReloadFrames(bool wait=true){try{int count=RefreshPetIcon(wait);if(count<0){reloadPending=true;return;}reloadPending=false;lastPaint=-1;tray.Text=Label()+" - pet";Render();File.WriteAllText(Path.Combine(Data,"pet-reload-result.txt"),"PASS "+count+" validated frames "+DateTime.Now.ToString("o"));}catch{reloadPending=false;try{File.WriteAllText(Path.Combine(Data,"pet-reload-result.txt"),"FAIL - invalid or unreadable local atlas "+DateTime.Now.ToString("o"));}catch{}}}
 static bool Inward(int x,int monitorLeft,int monitorWidth,bool previous,bool fresh){double center=monitorLeft+monitorWidth/2.0;int band=18;if(fresh)return x<center;if(x<center-band)return true;if(x>center+band)return false;return previous;}
 void UpdateFacing(){var p=new Point(Left+petRect.X+petRect.Width/2,Top+petRect.Y+petRect.Height/2);Screen sc=Screen.FromPoint(p);bool fresh=faceMonitor!=sc.DeviceName;faceRight=Inward(p.X,sc.Bounds.Left,sc.Bounds.Width,faceRight,fresh);faceMonitor=sc.DeviceName;}
 static int Bound(int x,int lo,int hi){return Math.Max(lo,Math.Min(hi,x));}
@@ -198,7 +223,7 @@ int SliderValue(int i,int px){double f=(Bound(px,35,237)-35)/202.0;return i==0?S
 void SetSlider(int i,int px){int val=SliderValue(i,px);if(i==0){size=val;SetPetRect();}else if(i==1)opacityPct=val;else speedPct=val;Render();}
 
 bool ControlsVisible(){if(!quickBar||menu)return false;var p=PointToClient(Cursor.Position);if(petRect.Contains(p)||barRect.Contains(p))hoverUntil=DateTime.Now.AddMilliseconds(360);return DateTime.Now<hoverUntil;}
-void OnTick(){tick++;animPhase+=speedPct/100.0;if(reloadEvent!=null&&reloadEvent.WaitOne(0))ReloadFrames();if(showEvent!=null&&showEvent.WaitOne(0)){userHidden=false;if(menu)CloseMenu();RefreshVisibility();}if(toggleEvent!=null&&toggleEvent.WaitOne(0)){userHidden=!userHidden;if(menu)CloseMenu();RefreshVisibility();}if(tick%4==0){overFullscreen=Fullscreen();RefreshVisibility();}if(!Visible)return;UpdateFacing();if(tick%10==0)ReadStatus();Point c=PointToClient(Cursor.Position);bool over=ControlsVisible();if(menu&&!settingsPage&&!MenuBounds().Contains(c)&&!petRect.Contains(c)&&!barRect.Contains(c)){if(tick%10==0)CloseMenu();}if(!over&&!drag&&!menu)hover=-1;
+void OnTick(){tick++;animPhase+=speedPct/100.0;if(reloadEvent!=null&&reloadEvent.WaitOne(0))reloadPending=true;if(reloadPending)ReloadFrames(false);if(showEvent!=null&&showEvent.WaitOne(0)){userHidden=false;if(menu)CloseMenu();RefreshVisibility();}if(toggleEvent!=null&&toggleEvent.WaitOne(0)){userHidden=!userHidden;if(menu)CloseMenu();RefreshVisibility();}if(tick%4==0){overFullscreen=Fullscreen();RefreshVisibility();}if(!Visible)return;UpdateFacing();if(tick%10==0)ReadStatus();Point c=PointToClient(Cursor.Position);bool over=ControlsVisible();if(menu&&!settingsPage&&!MenuBounds().Contains(c)&&!petRect.Contains(c)&&!barRect.Contains(c)){if(tick%10==0)CloseMenu();}if(!over&&!drag&&!menu)hover=-1;
 if(drag&&DateTime.Now-lastDragAt<TimeSpan.FromMilliseconds(160)){row=dragRow;frame=AnimFrame(2,Counts[row]);}
 else if(DateTime.Now<gestureUntil){row=3;frame=Math.Max(0,Math.Min(3,(int)((DateTime.Now-lastMove).TotalMilliseconds*speedPct/14500.0)));}
 else if(status=="waiting"){row=6;frame=AnimFrame(3,6);}
@@ -258,6 +283,7 @@ if(passed!=orientation.Length)throw new InvalidDataException("Inward orientation
 int z,alpha,sp;bool bar;Point? pos;ParsePrefs(SerializePrefs(132,70,150,false,new Point(-333,710)),out z,out alpha,out sp,out bar,out pos);bool roundTrip=z==132&&alpha==70&&sp==150&&!bar&&pos.HasValue&&pos.Value==new Point(-333,710);ParsePrefs("size=999\nopacity=-10\nspeed=bad\nquickbar=1",out z,out alpha,out sp,out bar,out pos);if(!roundTrip||z!=160||alpha!=25||sp!=100||!bar||pos.HasValue)throw new InvalidDataException("Prefs test failed");
 if(Items.Length!=3||ContextHit(new Point(45,40))!=13||ContextHit(new Point(45,70))!=14||ContextHit(new Point(45,102))!=15||ContextHit(new Point(45,153))!=-1||ContextHit(new Point(10,40))!=-1)throw new InvalidDataException("Context menu row test failed"); var warm=NativePrewarmInfo();if(warm.Arguments!="--prewarm"||warm.UseShellExecute||!warm.CreateNoWindow||warm.WindowStyle!=ProcessWindowStyle.Hidden||warm.FileName!=Path.Combine(Native,"DoterNative.exe")||warm.WorkingDirectory!=Native)throw new InvalidDataException("Prewarm launch test failed"); RunAtlasSelfTest(); RunPetIconSelfTest();}
 static void RunPetIconSelfTest(){
+ foreach(bool ru in new[]{false,true}){string request=PetSyncRequest.Text(ru);if(!request.Contains("avatar_type")||!request.Contains("pet_id")||!request.Contains("Work Pets"))throw new InvalidDataException("Selected profile pet request missing exact ID guard");}
  string data=Path.Combine(Path.GetTempPath(),"DoterPetIcon-test-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(data);
  string source=Path.Combine(data,"source.png");
  try{
@@ -280,12 +306,21 @@ static void RunPetIconSelfTest(){
   try{
    string second=Path.Combine(data,"second.png");
    using(var sheet=new Bitmap(1536,2288,PixelFormat.Format32bppPArgb)){using(var g=Graphics.FromImage(sheet)){g.Clear(Color.Transparent);for(int r=0;r<11;r++)for(int c=0;c<Counts[r];c++)using(var cell=MakeFrame(r,c))g.DrawImageUnscaled(cell,c*192,r*208);g.FillRectangle(Brushes.Blue,80,40,30,30);}sheet.Save(second,ImageFormat.Png);}
-   ImportAtlasTo(second,data);
+   Exception workerError=null;bool workerRead=false;
+   using(var entered=new ManualResetEvent(false))using(var done=new ManualResetEvent(false)){
+    var worker=new Thread(()=>{try{entered.Set();using(var lease=PetAssetMutex.Acquire(data)){Bitmap[][] nf,nm;ReadCommittedAndDeriveIcon(data,out nf,out nm);try{workerRead=nf.Length==11;}finally{DisposeFrames(nf);DisposeFrames(nm);}}}catch(Exception ex){workerError=ex;}finally{done.Set();}});
+    using(var lease=PetAssetMutex.Acquire(data)){
+     worker.Start();if(!entered.WaitOne(2000)||done.WaitOne(50))throw new InvalidDataException("Concurrent refresh did not wait for asset lease");
+     ImportAtlasTo(second,data);
+    }
+    if(!done.WaitOne(8000))throw new InvalidDataException("Concurrent refresh deadlocked");
+    worker.Join();if(workerError!=null||!workerRead)throw new InvalidDataException("Concurrent refresh did not read committed v2 atlas",workerError);
+   }
    if(before==Convert.ToBase64String(File.ReadAllBytes(ico))||atlasBefore==Convert.ToBase64String(File.ReadAllBytes(atlas)))throw new InvalidDataException("Reload icon did not change");
    using(var input=File.OpenRead(ico))using(var fresh=new Icon(input)){if(fresh.Width!=oldIcon.Width||fresh.Height!=oldIcon.Height)throw new InvalidDataException("Reload icon dimensions changed");}
    if(!File.Exists(second))throw new InvalidDataException("Import changed source");
   }finally{oldIcon.Dispose();if(File.Exists(Path.Combine(data,"second.png")))File.Delete(Path.Combine(data,"second.png"));}
-  DeleteOwnAsset(data,"pet-atlas.png");DeleteOwnAsset(data,"pet-icon.ico");if(!File.Exists(source))throw new InvalidDataException("Reset removed original");
+  ResetPetAssets(data,false);if(!File.Exists(source))throw new InvalidDataException("Reset removed original");
   if(!ShortcutMatches(Path.Combine(data,"DoterLauncher.exe"),Path.Combine(data,"DoterLauncher.exe"))||ShortcutMatches(Path.Combine(data,"Other.exe"),Path.Combine(data,"DoterLauncher.exe")))throw new InvalidDataException("Shortcut target check failed");
  }finally{foreach(string file in new[]{source,Path.Combine(data,"bad.png"),Path.Combine(data,"pet-atlas.png"),Path.Combine(data,"pet-icon.ico")})if(File.Exists(file))File.Delete(file);Directory.Delete(data,false);}
 }
