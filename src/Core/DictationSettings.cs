@@ -127,7 +127,7 @@ internal sealed class DictationSettings {
   var state=new EditorState(original,apply);editor=state;
   var surface=Color.FromArgb(23,23,23);var panelColor=Color.FromArgb(32,32,32);var field=Color.FromArgb(40,40,40);
   var border=Color.FromArgb(58,58,58);var ink=Color.FromArgb(243,244,244);var secondary=Color.FromArgb(171,173,179);
-  var accent=Color.FromArgb(225,0,138);
+  var accent=Color.FromArgb(196,106,65);
   var f=new Form{Text=L("Dictation and Discord","Диктовка и Discord"),StartPosition=FormStartPosition.CenterParent,
    FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,AutoScaleMode=AutoScaleMode.Dpi,
    AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Font=new Font("Segoe UI",10),BackColor=surface,ForeColor=ink};
@@ -225,7 +225,7 @@ internal sealed class DictationSettings {
    }
    if(alwaysConfirm||confirmedKey!=selected){
     string message=L("Confirm that Discord uses Voice Activity, its enabled Push to Mute binding is ","Подтверди: в Discord включена «Активность по голосу», для активной «Обратной рации» назначена клавиша ")+
-     (Keys)selected+L(", and its keybind settings are closed. Enable automatic mute now?",", настройки горячих клавиш закрыты. Включить автомут сейчас?");
+     (Keys)selected+L(", and its keybind settings are closed. Doter cannot verify whether Discord muted you. Test it in a call before relying on it. Enable automatic mute?",", настройки горячих клавиш закрыты. Doter не видит, выключился ли микрофон Discord. Проверьте это в тестовом звонке. Включить автомут?");
     if(!ask(message,L("Enable auto-mute","Включить автомут"))){sync();return false;}
    }
    if(!commit(p=>{p.Discord=true;p.MuteKey=selected;}))return false;

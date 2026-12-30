@@ -104,3 +104,8 @@ Doter — неофициальная оболочка для **своего** Д
 **Важно:** чтобы Дот мог управлять вашим ПК, официальное приложение ChatGPT Desktop должно оставаться запущенным в фоне, а подключение компьютера должно быть включено. Полностью закрывать процесс ChatGPT, рассчитывая на удалённую работу через Doter, не стоит.
 
 Данные авторизации, чужие чаты и личный вид питомца не входят в дистрибутив. Индикаторы лимитов показывают остаток, если доступна штатная информация Codex. Подавление уведомлений необязательно и по умолчанию выключено.
+
+### Dictation safety / Безопасность диктовки
+Windows accepting a key press does **not** confirm mute in Discord. Test both mute and release in a real call with a consenting listener before relying on it; check the Discord microphone indicator. A lost key lease triggers a best-effort recording stop, not an indefinite key hold. When the stop is uncertain Doter keeps its recorder visible for manual verification. An external hide that cannot be reversed closes Doter; the unfinished draft may be lost. Offline LevelDB setup is experimental, optional and excluded from the standard package.
+
+Принятое Windows нажатие **не подтверждает**, что Discord выключил микрофон. Перед использованием проверьте отключение и восстановление звука в звонке с согласным собеседником. При потере удержания Doter пытается остановить диктовку; если остановка не подтверждена, окно остаётся доступным для проверки. Если скрытое системой окно не удаётся вернуть, Doter закрывается; незавершённый черновик может потеряться. Настройка через LevelDB экспериментальная, необязательная и не входит в стандартный пакет.

@@ -34,7 +34,7 @@ internal sealed class DotOnboarding : Form {
 partial class MainWindow : Form {
  static string Url { get { return PortableConfig.Url; } }
  const string NameKey="Local\\DoterPortableV1";
- readonly WebView2 view = new WebView2(); readonly Panel bar=new Panel(); readonly EventWaitHandle toggle; readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer(); bool pin=true,expanded=false,quit=false,auto=true,pending=false,ready=false; int hover=-1; Rectangle[] controls=new Rectangle[3]; ToolTip tooltip=new ToolTip(); ContextMenuStrip menu; ToolStripMenuItem autoItem; DateTime lastWatch=DateTime.MinValue; bool inspecting=false; int tickCount=0; DateTime lastTheme=DateTime.MinValue,lastUsageWidget=DateTime.MinValue,nextUsageRead=DateTime.MinValue,nextUsageHelper=DateTime.MinValue; bool usageSyncing=false; int usageHelperRunning=0,usageSettingsEpoch=0; string usageWidgetStatus=""; DoterThemePalette palette=DoterThemePalette.Read(); string paletteJson=""; bool animating=false,rimPaintPending=false; Rectangle lockedRestoreBounds; DateTime restoreClampUntil=DateTime.MinValue; bool queuedToggle=false,queuedShow=false; long queuedTick,queuedInputId,nextAnimationInputId; AnimationPerf activeNativeCommand; static readonly object animationLogLock=new object();
+ readonly WebView2 view = new WebView2(); readonly Panel bar=new Panel(); readonly EventWaitHandle toggle; readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer(); bool pin=true,expanded=false,quit=false,auto=true,pending=false,ready=false; int hover=-1; Rectangle[] controls=new Rectangle[3]; ToolTip tooltip=new ToolTip(); ContextMenuStrip menu; ToolStripMenuItem autoItem; DateTime lastWatch=DateTime.MinValue; bool inspecting=false; int tickCount=0; DateTime lastTheme=DateTime.MinValue,lastUsageWidget=DateTime.MinValue,nextUsageRead=DateTime.MinValue,nextUsageHelper=DateTime.MinValue; bool usageSyncing=false; int usageHelperRunning=0,usageSettingsEpoch=0; string usageWidgetStatus=""; DoterThemePalette palette=DoterThemePalette.Read(); string paletteJson=""; bool animating=false,rimPaintPending=false; Rectangle lockedRestoreBounds; DateTime restoreClampUntil=DateTime.MinValue; readonly AnimationIntentQueue animationInputs=new AnimationIntentQueue(); long nextAnimationInputId; AnimationPerf activeNativeCommand; static readonly object animationLogLock=new object();
  RegisteredWaitHandle toggleWait,showWait; Rectangle normalBounds; ModernMenu popover; PetContext activityContext,voiceContext; bool voiceOpening=false; readonly bool prewarmMode; int resizeEdges=0; Point resizeStart; Rectangle resizeBounds; bool applyingBounds=false; Rectangle lastSavedBounds; DateTime lastBoundsChange=DateTime.MinValue; readonly EventWaitHandle showEvent=new EventWaitHandle(false,EventResetMode.AutoReset,NameKey+"Show"),voiceEvent=new EventWaitHandle(false,EventResetMode.AutoReset,NameKey+"Voice"),activityEvent=new EventWaitHandle(false,EventResetMode.AutoReset,NameKey+"Activity"); readonly EventWaitHandle exitEvent=new EventWaitHandle(false,EventResetMode.AutoReset,NameKey+"Exit");
  [StructLayout(LayoutKind.Sequential)] struct R{public int L,T,Rt,B;}
  [StructLayout(LayoutKind.Sequential)] struct MI{public int Size;public R Monitor,Work;public uint Flags;}
@@ -68,6 +68,7 @@ partial class MainWindow : Form {
  }
  protected override void WndProc(ref System.Windows.Forms.Message m){
   if(SettingsBusy&&m.Msg==0x0112&&(m.WParam.ToInt64()&0xfff0)==0xF020){m.Result=IntPtr.Zero;return;}
+  if(m.Msg==0x0112&&(m.WParam.ToInt64()&0xfff0)==0xF020&&activeNativeCommand==null&&!quit&&dictation!=null&&dictation.NeedsVisibility){m.Result=IntPtr.Zero;if(!animating)CloseAnimated();return;}
   if(m.Msg==0x0312 && IsDictationHotkey(m.WParam.ToInt32(),m.LParam.ToInt32())){ToggleDictation();return;}
   if(m.Msg==0x0085||m.Msg==0x00AE||m.Msg==0x00AF){m.Result=IntPtr.Zero;ScheduleRimPaint();return;}
   if(m.Msg==0x0086){
@@ -410,14 +411,15 @@ partial class MainWindow : Form {
   if(quit||IsDisposed){InputTrace(id,"ignored-shutdown",show,stamp,"");return;}
   if(SettingsBusy){InputTrace(id,"ignored-settings",show,stamp,"");return;}
   InputTrace(id,"dispatch",show,stamp,"animating="+animating+" iconic="+IsIconic(Handle));
-  if(animating){if(show)queuedShow=true;else queuedToggle=!queuedToggle;queuedTick=stamp;queuedInputId=id;InputTrace(id,"queued",show,stamp,"toggleParity="+queuedToggle+" pendingShow="+queuedShow);return;}
+  if(animating){animationInputs.Add(show,stamp,id);InputTrace(id,"queued",show,stamp,"");return;}
   if(show||IsIconic(Handle)||!Visible)OpenAnimated(true,stamp,id);else CloseAnimated(stamp,id);
  }
  void FinishAnimation(){
   animating=false;
-  if(quit||IsDisposed)return;
-  if(queuedShow||queuedToggle){bool show=queuedShow;long stamp=queuedTick,id=queuedInputId;queuedShow=false;queuedToggle=false;queuedTick=0;queuedInputId=0;InputTrace(id,"drain",show,stamp,"");try{BeginInvoke(new Action(()=>HandleAnimationInput(show,stamp,id)));}catch(InvalidOperationException){InputTrace(id,"drain-failed",show,stamp,"");}}
-  else{queuedTick=0;queuedInputId=0;}
+  bool show;long stamp,id;
+  if(quit||IsDisposed||Disposing){animationInputs.Clear();return;}
+  if(animationInputs.Take(out show,out stamp,out id)){InputTrace(id,"drain",show,stamp,"");try{BeginInvoke(new Action(()=>HandleAnimationInput(show,stamp,id)));}catch(InvalidOperationException){InputTrace(id,"drain-failed",show,stamp,"");}}
+
  }
  // Native Windows taskbar transition: one composited transition only. No snapshot, ghost, or DWM waits.
  [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h,int id,ref int value,int size);
@@ -467,7 +469,13 @@ partial class MainWindow : Form {
  }
  async void CloseAnimated(long stamp=0,long id=0){
   if(animating||IsIconic(Handle)||quit||SettingsBusy)return;
-  animating=true;if(dictation!=null&&!await dictation.BeforeHide()){animating=false;return;}var perf=new AnimationPerf("close",stamp,false,id);
+  animating=true;
+  bool allowed=false;
+  try{allowed=await animationInputs.PermitHide(()=>dictation==null?System.Threading.Tasks.Task.FromResult(true):dictation.BeforeHide(),()=>!quit&&!IsDisposed&&!Disposing&&IsHandleCreated&&!SettingsBusy&&(dictation==null||!dictation.NeedsVisibility));}
+  catch(Exception){if(!quit&&!IsDisposed&&!Disposing)TellDictation(PortableConfig.Text("Could not verify the recorder. Check the microphone before hiding Doter.","Не удалось проверить запись. Проверьте микрофон перед сворачиванием Doter."));}
+  finally{if(!allowed)animating=false;}
+  if(!allowed)return;
+  var perf=new AnimationPerf("close",stamp,false,id);
   try{
    normalBounds=Bounds;restoreClampUntil=DateTime.MinValue;EnsureNativeFrameStyle();
    int command=GetForegroundWindow()==Handle?6:7;

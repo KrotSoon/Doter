@@ -33,6 +33,29 @@ class DictationTests {
   public override Task<string> ReadLineAsync(){return ++n==1?Task.FromResult("HOLD"):forever.Task;}
  }
  static async Task Sessions(){
+  var queue=new AnimationIntentQueue();bool show;long stamp,id;
+  var gate=new TaskCompletionSource<bool>();var permit=queue.PermitHide(()=>gate.Task,()=>true);
+  queue.Add(true,111,1);queue.Add(false,112,2);gate.SetResult(false);
+  Expect(!await permit,"denied asynchronous gate is not a transition");
+  Expect(!queue.Take(out show,out stamp,out id)&&!show&&stamp==0&&id==0,"denied hide drops all queued intents and metadata");
+  queue.Add(false,121,3);queue.Add(false,122,4);Expect(!queue.Take(out show,out stamp,out id),"successful transition preserves toggle parity");
+  queue.Add(false,131,5);queue.Add(true,132,6);Expect(queue.Take(out show,out stamp,out id)&&show&&id==6,"successful transition drains explicit show once");
+  queue.Add(true,140,7);Expect(!await queue.PermitHide(()=>Task.FromResult(true),()=>false)&&!queue.Take(out show,out stamp,out id),"disposed or invalid host drops queued action even after accepted guard");
+  queue.Add(true,141,8);bool caught=false;try{await queue.PermitHide(()=>{throw new InvalidOperationException();},()=>true);}catch(InvalidOperationException){caught=true;}
+  Expect(caught&&!queue.Take(out show,out stamp,out id),"exception from guard cannot replay an old action");
+  var recovering=new Fixture();await recovering.Toggle();var probe=new TaskCompletionSource<string>();bool first=true;
+  recovering.custom=x=>{if(x=="probe"&&first){first=false;return probe.Task;}if(x=="stop"){recovering.stops++;recovering.state="idle";return Task.FromResult("stopped");}return Task.FromResult(recovering.state);};
+  var check=recovering.session.Check();recovering.session.RequestVisibilityRecovery();probe.SetResult("recording");await check;
+  Expect(recovering.stops==1&&recovering.lease.disposed==1&&!recovering.session.NeedsVisibility,"external minimize during pending probe finishes recording before lease release");
+  var opening=new Fixture();var idleProbe=new TaskCompletionSource<string>();opening.custom=x=>idleProbe.Task;
+  var start=opening.Toggle();opening.session.RequestVisibilityRecovery();idleProbe.SetResult("idle");await start;
+  Expect(opening.lease.held==0&&opening.starts==0&&!opening.session.Active,"external hide before initial probe returns cannot start a hidden recording");
+  var lost=new Fixture();await lost.Toggle();lost.lease.pulse=false;
+  int attempts=0;lost.custom=x=>{if(x=="stop"){attempts++;return Task.FromResult("timeout");}return Task.FromResult("recording");};
+  await lost.session.Check();lost.session.Reset(true);lost.session.Reset(true);
+  Expect(lost.lease.disposed==1&&attempts==1&&lost.warnings>0&&lost.session.NeedsVisibility,"lost lease: bounded single stop, release once, retained warning across lifecycle resets");
+  Expect(!await lost.session.BeforeHide()&&!await lost.session.TrySettings(),"still-recording UI cannot hide or silently open settings");
+  lost.custom=x=>Task.FromResult("idle");Expect(await lost.session.BeforeHide()&&!lost.session.NeedsVisibility,"confirmed idle clears recovery guard");
   var f=new Fixture();await f.Toggle();
   Expect(f.starts==1&&f.session.Active&&f.lease.held==1,"explicit shortcut starts confirmed recorder with one owned key");
   await f.Toggle();await f.session.Check();Expect(f.stops==1&&!f.session.Active&&f.lease.disposed==1,"second press transcribes and releases on confirmed end");

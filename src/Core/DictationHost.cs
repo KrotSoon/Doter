@@ -40,12 +40,36 @@ partial class MainWindow {
  void SetupDictation(){
   dictationPrefs=DictationSettings.Load(DictationPath);
   dictationHotkeys=new DictationHotkeys(dictationPrefs,(id,p)=>RegisterHotKey(Handle,id,(uint)(p.Modifiers|0x4000),(uint)p.Key),id=>IsHandleCreated&&UnregisterHotKey(Handle,id));
-  dictation=new DictationSession(ReadDictation,CanDictate,()=>new DiscordHold(),TellDictation,()=>dictationClock.ElapsedMilliseconds,null,TraceDictation);
+  dictation=new DictationSession(ReadDictation,CanMonitorDictation,()=>new DiscordHold(),TellDictation,()=>dictationClock.ElapsedMilliseconds,null,TraceDictation);
   dictationMonitor.Tick+=async(s,e)=>{if(dictation!=null)await dictation.Check();};
   dictationMonitor.Start();
   Shown+=(s,e)=>{if(!dictationHotkeys.Start())TellDictation(PortableConfig.Text("Dictation shortcut is unavailable. Choose another in Settings.","Сочетание для диктовки занято. Выбери другое в настройках."));};
-  VisibleChanged+=async(s,e)=>{if(!Visible)ForgetDictation(true);else{if(pendingNotice!=null)TellDictation(pendingNotice);await EnsureManualBridge();}};
-  Resize+=async(s,e)=>{bool iconic=IsHandleCreated&&IsIconic(Handle);if(iconic&&!manualMinimized){manualMinimized=true;ForgetDictation(true);}else if(!iconic&&manualMinimized){manualMinimized=false;await EnsureManualBridge();}};
+  VisibleChanged+=async(s,e)=>{if(!Visible)UnexpectedDictationHide();else{if(pendingNotice!=null)TellDictation(pendingNotice);await EnsureManualBridge();}};
+  Resize+=async(s,e)=>{bool iconic=IsHandleCreated&&IsIconic(Handle);if(iconic&&!manualMinimized){manualMinimized=true;UnexpectedDictationHide();}else if(!iconic&&manualMinimized){manualMinimized=false;await EnsureManualBridge();}};
+ }
+ bool recoveringVisibility;
+ void UnexpectedDictationHide(){
+  if(quit||IsDisposed||Disposing||!IsHandleCreated)return;
+  if(dictation==null||!dictation.NeedsVisibility){ForgetDictation(true);return;}
+  if(recoveringVisibility)return;
+  recoveringVisibility=true;dictation.RequestVisibilityRecovery();
+  try{BeginInvoke(new Action(async()=>{
+   try{
+    if(quit||IsDisposed||Disposing||!IsHandleCreated)return;
+    if(!Visible)Show();
+    if(IsIconic(Handle))ShowWindow(Handle,9);
+    if(!Visible||IsIconic(Handle)){
+     ForgetDictation(true);
+     // A hidden window cannot surface an in-window warning. Tear down this
+     // WebView (no transcript is sent) and exit rather than keep its microphone alive.
+     quit=true;Close();
+     MessageBox.Show(PortableConfig.Text("Doter closed because the recorder window could not be restored. Your draft may be incomplete. Check your Discord microphone.","Doter закрылся, поскольку окно записи не удалось вернуть. Черновик мог не сохраниться. Проверьте микрофон Discord."),"Doter",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+     return;
+    }
+    TellDictation(PortableConfig.Text("Window restored to check the microphone. Verify Discord mute before speaking.","Окно восстановлено для проверки микрофона. Перед разговором проверьте, выключен ли микрофон в Discord."));
+    if(dictation.Active&&!dictation.Busy)await dictation.Check();
+   }finally{recoveringVisibility=false;}
+  }));}catch(InvalidOperationException){recoveringVisibility=false;}
  }
  readonly string manualSecret=Guid.NewGuid().ToString("N")+Guid.NewGuid().ToString("N");
  readonly string manualSlot="__doterManual_"+Guid.NewGuid().ToString("N");
@@ -166,14 +190,15 @@ partial class MainWindow {
   }catch{ForgetDictation(true);TellDictation(PortableConfig.Text("Could not operate the dictation microphone.","Не удалось управлять микрофоном диктовки."));RejectManualTail(request,origin);}
   finally{manualTicket=manualRoute=null;dictationPress=false;}
  }
- bool CanDictate(){
-  return !quit&&!IsDisposed&&!Disposing&&!dictationSettingsVisible&&Visible&&IsHandleCreated&&!IsIconic(Handle)&&view.CoreWebView2!=null&&PortableConfig.IsTarget(view.Source);
+ bool CanMonitorDictation(){
+  return !quit&&!IsDisposed&&!Disposing&&!dictationSettingsVisible&&IsHandleCreated&&(recoveringVisibility||(Visible&&!IsIconic(Handle)))&&view.CoreWebView2!=null&&PortableConfig.IsTarget(view.Source);
  }
+ bool CanDictate(){return !recoveringVisibility&&CanMonitorDictation();}
  async Task<string> ReadDictation(string action){
   bool manualStart=action=="manual-start",starting=action=="start"||manualStart;
   // Manual entry is independent of the dormant global shortcut. Once acquired,
   // the helper's own reserved mute key is intentionally held.
-  if(!CanDictate()||(starting&&(!HasMainForeground()||(manualStart?DiscordHold.ModifiersDown():ShortcutHeld())))||(action!="probe"&&!starting&&action!="stop")){
+  if(!(starting?CanDictate():CanMonitorDictation())||(starting&&(!HasMainForeground()||(manualStart?DiscordHold.ModifiersDown():ShortcutHeld())))||(action!="probe"&&!starting&&action!="stop")){
    if(action=="start"||action=="stop")TraceDictation("Adapter: "+action+" blocked at native gate");return "offroute";
   }
   if(action!="probe")TraceDictation("Adapter: "+action+" click requested");
@@ -272,7 +297,7 @@ partial class MainWindow {
  }
  async void ToggleDictation(){
   TraceDictation("WM_HOTKEY: received");
-  if(dictation==null||dictationHotkeys==null||dictationHotkeys.CurrentId==0||quit||dictationPress||dictationSettingsVisible||dictationSettingsOpening||dictationClock.ElapsedMilliseconds<dictationHotkeyResumeAt||!Enabled){
+  if(dictation==null||dictationHotkeys==null||dictationHotkeys.CurrentId==0||quit||recoveringVisibility||dictationPress||dictationSettingsVisible||dictationSettingsOpening||dictationClock.ElapsedMilliseconds<dictationHotkeyResumeAt||!Enabled){
    TraceDictation(dictationPress?"WM_HOTKEY: ignored while previous transition is in progress":"WM_HOTKEY: ignored while host unavailable/settings open");
    if(dictationPress)TellDictation(PortableConfig.Text("Dictation is preparing or finishing. Wait for the microphone controls, then press again.","Диктовка запускается или завершается. Дождись кнопок микрофона и нажми снова."));return;
   }

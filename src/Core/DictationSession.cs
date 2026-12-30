@@ -15,7 +15,9 @@ internal sealed class DictationSession {
  IDictationHold hold;
  internal bool Active{get;private set;}
  internal bool Busy{get;private set;}
- bool finishing, startPending, uncertainRecorder, transcribing;
+ bool finishing, startPending, uncertainRecorder, transcribing, recoveryRequested;
+ internal void RequestVisibilityRecovery(){recoveryRequested=true;}
+ internal bool NeedsVisibility{get{return Active||Busy||startPending||uncertainRecorder;}}
  int epoch;
  long started,finishAt,unknownSince=-1;
  internal DictationSession(Func<string,Task<string>> page,Func<bool> eligible,Func<IDictationHold> makeHold,Action<string> notice,Func<long> now,Func<int,Task> wait=null,Action<string> trace=null){
@@ -26,7 +28,7 @@ internal sealed class DictationSession {
  void ReleaseHold(){var old=hold;hold=null;if(old!=null){trace("Discord: key release requested");old.Dispose();}}
  void MarkTranscribing(){if(!transcribing){trace("Recorder: transcribing");transcribing=true;finishAt=now();}finishing=true;startPending=false;Active=true;ReleaseHold();}
  internal void Reset(bool warn){
-  bool uncertain=(Active||startPending)&&!transcribing;epoch++;Active=false;Busy=false;finishing=false;startPending=false;uncertainRecorder=false;transcribing=false;unknownSince=-1;
+  bool uncertain=(Active||startPending)&&!transcribing;bool persist=warn&&(uncertain||uncertainRecorder);recoveryRequested=false;epoch++;Active=false;Busy=false;finishing=false;startPending=false;uncertainRecorder=persist;transcribing=false;unknownSince=-1;
   ReleaseHold();
   if(warn&&uncertain)notice(L("Recording may still be active. The key release was requested; check Doter and Discord before speaking.","Запись может ещё идти. Отпускание клавиши запрошено. Проверь Doter и Discord, прежде чем говорить."));
  }
@@ -75,17 +77,19 @@ internal sealed class DictationSession {
    if(state!="idle"){
     notice(L("The Dictate microphone is unavailable or already recording. Check the selected Dot.","Микрофон диктовки недоступен или запись уже идёт. Проверь выбранный Dot."));return;
    }
+   if(recoveryRequested){Reset(false);return;}
    uncertainRecorder=false;started=now();
    if(settings.Discord){
     var lease=makeHold();hold=lease;trace("Discord: hold requested");
-    bool held=await lease.Start(settings.MuteKey);trace(held?"Discord: hold accepted by Windows":"Discord: hold not confirmed");
+    bool held=await lease.Start(settings.MuteKey);trace(held?"Windows accepted key input; Discord mute is unverified":"Discord key hold not confirmed");
     if(!Valid(ticket))return;
     if(!held){Reset(false);notice(L("Could not hold the Discord key. Dictation was not started.","Не удалось удержать клавишу Discord. Диктовка не началась."));return;}
    }
    // The adapter rechecks the exact chat and the current controls atomically before click.
+   if(recoveryRequested){Reset(false);return;}
    if(!Pulse()){Reset(false);notice(L("Discord key hold was lost before recording. Dictation was not started.","Удержание клавиши Discord потеряно до записи. Диктовка не началась."));return;}
    startPending=true;var result=await Read(manual?"manual-start":"start");if(!Valid(ticket))return;
-   if(result!="started"&&result!="timeout"){Reset(false);notice(L("Start was not confirmed. Check Doter's microphone before speaking.","Начало записи не подтверждено. Проверь микрофон Doter, прежде чем говорить."));return;}
+   if(result!="started"&&result!="timeout"){Reset(false);uncertainRecorder=true;notice(L("Start was not confirmed. Check Doter's microphone before speaking.","Начало записи не подтверждено. Проверь микрофон Doter, прежде чем говорить."));return;}
    // The real Dot may display "Starting dictation; click to cancel" for seconds.
    // That is not an active Stop control. Keep the lease, wait for an independent
    // positive recorder observation, and never retry the Start click.
@@ -122,6 +126,7 @@ internal sealed class DictationSession {
     notice(L("Discord key status is unknown. Finishing dictation if possible.","Статус клавиши Discord неизвестен. Пробую завершить диктовку."));
     await FinishBounded(ticket);return;
    }
+   if(recoveryRequested&&!finishing){await FinishBounded(ticket);return;}
    if(finishing){
     // Transcription often replaces the controls before the idle composer returns.
     // Keep a bounded lease during this transition; never repeat an acknowledged
@@ -178,7 +183,7 @@ internal sealed class DictationSession {
    notice(L("Wait until dictation has finished changing state before hiding Doter.","Дождись завершения запуска или обработки диктовки, прежде чем скрывать Doter."));return false;
   }
   if(uncertainRecorder){
-   int before=epoch;string state=eligible()?await Read("probe"):"unavailable";if(before!=epoch)return false;
+   int before=epoch;Busy=true;string state;try{state=eligible()?await Read("probe"):"unavailable";}finally{if(before==epoch)Busy=false;}if(before!=epoch)return false;
    if(!Ended(state)){notice(L("Finish dictation in Doter before hiding this window, or exit the application.","Заверши диктовку в Doter, прежде чем скрыть окно, или выйди из приложения."));return false;}
   }
   if(!Active&&!startPending){Reset(false);return true;}
