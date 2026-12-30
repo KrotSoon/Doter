@@ -85,6 +85,19 @@ internal sealed class DiscordHold : IDictationHold {
    }
   }catch{return false;}
  }
+ internal static BindResult PulseForVerifiedRecorder(int key,Func<bool> capture,Func<long> elapsed){
+  return RunRecorderPulse(key,capture,elapsed,Down,ModifiersDown,PulsePair,Send);
+ }
+ internal static BindResult RunRecorderPulse(int key,Func<bool> capture,Func<long> elapsed,Func<int,bool> held,Func<bool> modifiers,Func<int,uint> pair,Func<int,bool,bool> send){
+  if(!Allowed(key))return BindResult.InvalidKey;
+  if(elapsed()<0||elapsed()>1500)return BindResult.Expired;
+  if(!capture())return BindResult.WrongApp;
+  if(modifiers()||held(key))return BindResult.KeysHeld;
+  if(!capture())return BindResult.WrongApp;
+  if(elapsed()<0||elapsed()>1500)return BindResult.Expired;
+  if(modifiers()||held(key))return BindResult.KeysHeld;
+  return ApplyPulse(key,pair,send);
+ }
  internal static BindResult BindKey(int key,long elapsedMs){
   return RunBind(key,elapsedMs,DiscordForeground,Down,ModifiersDown,PulsePair,Send);
  }
@@ -97,6 +110,9 @@ internal sealed class DiscordHold : IDictationHold {
   if(modifiers()||held(key))return BindResult.KeysHeld;
   if(!foreground())return BindResult.WrongApp;
   if(modifiers()||held(key))return BindResult.KeysHeld;
+  return ApplyPulse(key,pair,send);
+ }
+ static BindResult ApplyPulse(int key,Func<int,uint> pair,Func<int,bool,bool> send){
   uint accepted=pair(key);
   if(accepted==2)return BindResult.Sent;
   if(accepted==0)return BindResult.Failed;
@@ -106,6 +122,18 @@ internal sealed class DiscordHold : IDictationHold {
  static bool Down(int key){return (GetAsyncKeyState(key)&0x8000)!=0;}
  internal static bool IsKeyDown(int key){return Down(key);}
  internal static bool ModifiersDown(){return Down(0x10)||Down(0x11)||Down(0x12)||Down(0x5B)||Down(0x5C);}
+ // These are only fixed modifier keys and Doter's configured trigger key.
+ // No keyboard hook, raw input stream, low-bit transition tracking or logging.
+ internal static string HeldShortcutNames(int key){return HeldShortcutNames(key,Down);}
+ internal static string HeldShortcutNames(int key,Func<int,bool> down){
+  var names=new System.Collections.Generic.List<string>();
+  if(down(0x11))names.Add("Ctrl");
+  if(down(0x12))names.Add("Alt");
+  if(down(0x10))names.Add("Shift");
+  if(down(0x5B)||down(0x5C))names.Add("Win");
+  if(down(key))names.Add(((Keys)key).ToString());
+  return String.Join(" + ",names);
+ }
  static bool DiscordRunning(){
   int session;using(var self=Process.GetCurrentProcess())session=self.SessionId;
   foreach(string name in DiscordNames){

@@ -202,6 +202,64 @@ function suite(run, exact) {
     }
     markup(compose(finish)); eq(run('stop'),'stopped'); eq(log,['Submit dictation']);
   });
+  // AX-observed Dot recording state: a Cancel / transcript-toggle / square Stop group and
+  // a separate Send button, with no draft editor or idle microphone.
+  const liveCancel=button('Отменить диктовку','data-testid="dictation-cancel-button"');
+  const liveStop=button('Остановить диктовку','data-testid="dictation-stop-button"');
+  const liveToggle=button('Показать расшифровку в реальном времени','data-testid="show-live-transcription"');
+  const liveRow=(capture, other=send, status='')=>'<section><div role="group">'+status+capture+'</div><div>'+other+'</div></section>';
+  check('observed active Dot structure clicks only square Stop, not Send or transcript toggle', () => {
+    markup(liveRow(liveCancel+liveToggle+liveStop));
+    eq(run('probe'),'recording'); eq(run('start'),'unavailable'); eq(log,[]);
+    eq(run('stop'),'stopped'); eq(log,['Остановить диктовку']);
+    markup(liveRow(button('Cancel dictation')+button('Show live transcription')+button('Stop dictation'),button('Send')));
+    eq(run('stop'),'stopped'); eq(log,['Stop dictation']);
+  });
+  check('observed dictation startup is transitional and cannot be stopped early', () => {
+    const startup='<span class="sr-only">Запуск диктовки; нажмите, чтобы отменить</span>';
+    markup(liveRow(liveCancel+liveToggle+button('Остановить диктовку','title="Запуск диктовки; нажмите, чтобы отменить"'),send,startup));
+    eq(run('probe'),'starting'); eq(run('stop'),'unavailable'); eq(run('start'),'unavailable'); eq(log,[]);
+    root.querySelector('button[title]').removeAttribute('title');
+    // Real observations showed stale group startup wording even with enabled Stop.
+    eq(run('probe'),'recording'); eq(run('stop'),'stopped'); eq(log,['Остановить диктовку']);
+    markup(liveRow(liveCancel+liveToggle+button('Остановить диктовку','disabled')));
+    eq(run('probe'),'starting'); eq(run('stop'),'unavailable'); eq(log,[]);
+    markup(liveRow(liveCancel+liveToggle,send,'<span role="status">Запуск диктовки; нажмите, чтобы отменить</span>'));
+    eq(run('probe'),'starting'); eq(run('stop'),'unavailable'); eq(log,[]);
+    markup(liveRow(liveCancel+liveToggle+liveStop,send,'<span class="sr-only" aria-hidden="true">Запуск диктовки; нажмите, чтобы отменить</span>'));
+    eq(run('probe'),'recording');
+  });
+  check('live Stop requires unique independent Cancel and Send and never broadens to other actions', () => {
+    markup(liveRow(liveCancel+liveToggle+liveStop,'')); eq(run('stop'),'unavailable'); eq(log,[]);
+    markup(liveRow(liveToggle+liveStop)); eq(run('stop'),'unavailable'); eq(log,[]);
+    markup(liveRow(liveCancel+liveStop+liveStop)); eq(run('stop'),'ambiguous'); eq(log,[]);
+    markup(liveRow(liveCancel+liveStop,send+send)); eq(run('stop'),'ambiguous'); eq(log,[]);
+    markup(liveRow(liveCancel+liveStop+button('Start Voice'))); eq(run('stop'),'ambiguous'); eq(log,[]);
+    markup(liveRow(liveCancel+button('Остановить диктовку','title="Отменить диктовку"')+liveToggle)); eq(run('stop'),'ambiguous'); eq(log,[]);
+    markup(liveRow(liveCancel+button('Остановить диктовку','data-testid="dictation-cancel-button"')+liveToggle)); eq(run('stop'),'ambiguous'); eq(log,[]);
+    markup(liveRow(liveCancel+liveStop)+liveRow(liveCancel+liveStop)); eq(run('stop'),'ambiguous'); eq(log,[]);
+    markup(liveRow(liveCancel+liveStop)); exact.current=()=>false; eq(run('stop'),'offroute'); eq(log,[]);
+  });
+  const cancelTranscription=button('Отменить расшифровку');
+  const disabledToggle=button('Показать расшифровку в реальном времени','disabled data-testid="show-live-transcription"');
+  const finishingButton=button('Завершение диктовки','disabled');
+  check('observed post-stop transcription is positively recognized and strictly read-only', () => {
+    markup(liveRow(cancelTranscription+disabledToggle+finishingButton));
+    eq(run('probe'),'transcribing'); eq(run('start'),'unavailable'); eq(run('stop'),'unavailable'); eq(log,[]);
+    markup(liveRow(cancelTranscription+'<div role="switch" aria-label="Показать расшифровку в реальном времени" aria-disabled="true"></div>'+
+      button('Завершение диктовки','aria-disabled="true"')));
+    eq(run('probe'),'transcribing'); eq(run('stop'),'unavailable');
+    markup(dot(mic+send)); eq(run('probe'),'idle'); eq(log,[]);
+  });
+  check('incomplete or conflicting processing controls do not establish transcribing', () => {
+    markup(liveRow(cancelTranscription+disabledToggle+finishingButton,'')); eq(run('probe'),'unavailable'); eq(log,[]);
+    markup(liveRow(cancelTranscription+disabledToggle+button('Завершение диктовки'))); eq(run('probe'),'unavailable'); eq(log,[]);
+    markup(liveRow(cancelTranscription+liveToggle+finishingButton)); eq(run('probe'),'unavailable'); eq(log,[]);
+    markup(liveRow(cancelTranscription+disabledToggle+finishingButton,send+send)); eq(run('probe'),'ambiguous'); eq(log,[]);
+    markup(liveRow(cancelTranscription+disabledToggle+finishingButton+liveStop+liveCancel)); eq(run('probe'),'ambiguous'); eq(run('stop'),'ambiguous'); eq(log,[]);
+    markup(liveRow(cancelTranscription+disabledToggle+finishingButton)); exact.current=()=>false;
+    eq(run('probe'),'offroute'); eq(run('stop'),'offroute'); eq(log,[]);
+  });
   check('unknown action and click failure do not retry', () => {
     markup(compose(start)); eq(run('toggle'), 'unavailable'); eq(log, []);
     let n = 0; root.querySelector('button').click = () => { n++; throw Error('fixture'); };
@@ -232,7 +290,7 @@ test('dictation adapter in offline Chromium', { timeout: 60000 }, async t => {
     const result = /<pre id="result">([^<]+)<\/pre>/.exec(proc.stdout);
     assert.ok(result, 'Fixture did not finish in the isolated browser');
     const cases = JSON.parse(decodeURIComponent(result[1]));
-    assert.ok(cases.length >= 28);
+    assert.ok(cases.length >= 33);
     for (const c of cases) await t.test(c.name, () => assert.equal(c.ok, true, c.error));
   } finally {
     // Only the fresh mkdtemp directory (not the OS temp root or an existing browser profile).

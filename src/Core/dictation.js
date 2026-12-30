@@ -78,6 +78,36 @@
           dangerousId.test(attr(b,'id'))) return null;
       return byLabel || (!dot && byId) || null;
     }
+    // Browsers default an untyped form button to submit. Never dispatch such a click.
+    const enabled = b => !b.matches(':disabled') && !b.closest('[aria-disabled="true"],[aria-busy="true"]') &&
+      (b.tagName === 'BUTTON' ? (b.type === 'button' || (!b.form && !b.hasAttribute('type'))) : !b.hasAttribute('type'));
+    const stopNames=['Stop dictation','Остановить диктовку'];
+    const cancelNames=['Cancel dictation','Отменить диктовку'];
+    const cancelTranscriptionNames=['Cancel transcription','Отменить расшифровку'];
+    const finishingNames=['Finishing dictation','Completing dictation','Завершение диктовки'];
+    const isDisabled=b=>b.matches(':disabled') || !!b.closest('[aria-disabled="true"]');
+    const startupNames=['Starting dictation; click to cancel','Starting dictation; press to cancel','Запуск диктовки; нажмите, чтобы отменить'];
+    const transcriptNames=['Show live transcription','Hide live transcription',
+      'Показать расшифровку в реальном времени','Скрыть расшифровку в реальном времени'];
+    const observedStop=b=>controlRole(b,true)==='active' && stopNames.includes(name(b)) &&
+      !metadataNames(b).some(n=>cancelNames.includes(n)) && attr(b,'data-testid')!=='dictation-cancel-button';
+    const observedCancel=b=>controlRole(b,true)==='active' && cancelNames.includes(name(b)) &&
+      !metadataNames(b).some(n=>stopNames.includes(n)) && attr(b,'data-testid')!=='dictation-stop-button';
+    const transcriptToggle=b=>transcriptNames.includes(name(b)) &&
+      !metadataNames(b).some(n=>unsafeNames.includes(n)||dictationRole(n,true));
+    const transcriptToggles=el=>[...new Set([...buttons(el),...el.querySelectorAll('[role="switch"],[role="checkbox"]')])]
+      .filter(b=>allowed(b)&&transcriptToggle(b));
+    const observedProcessingControl=(b,names,otherNames)=>names.includes(name(b)) &&
+      !metadataNames(b).some(n=>unsafeNames.includes(n)||dictationRole(n,true)||otherNames.includes(n));
+    function initializing(scope) {
+      // Only local control/status metadata or a short exact screen-reader announcement.
+      // Never access editor values, a transcript, or arbitrary conversation text.
+      const nodes=[scope,...scope.querySelectorAll('[aria-label],[title],[role="status"],[aria-live],.sr-only')];
+      return nodes.some(n=>!n.closest(excluded) && !n.closest('[hidden],[aria-hidden="true"],[inert],[contenteditable="true"],textarea,[role="textbox"]') &&
+        (startupNames.includes(attr(n,'aria-label'))||startupNames.includes(attr(n,'title'))||
+         (n.matches('[role="status"],[aria-live],.sr-only') && n.childNodes.length===1 &&
+          n.firstChild.nodeType===3 && startupNames.includes(n.firstChild.nodeValue.trim()))));
+    }
     if ([...document.querySelectorAll('dialog[open],[aria-modal="true"]')].some(visible)) return 'unavailable';
     const roots = [...document.querySelectorAll('form,[data-testid="composer"],[data-type="unified-composer"]')]
       .filter(el => allowed(el) &&
@@ -110,7 +140,65 @@
     // Dot may replace the whole editor/Send row with dictation controls during capture.
     // In that state accept a unique compact group with BOTH a specific transcription
     // confirmation and a distinct explicit dictation cancel/stop control. No generic "Send".
-    const knownRoots = [...roots,...dotRoots.keys()];
+    // On the Dot web surface the recorder replaces the editor with three independent
+    // controls: Cancel dictation, Stop dictation, and Send. The latter is NOT a finish
+    // action. Recognize this observed structure separately from regular ChatGPT.
+    const liveRoots=new Map();
+    for (const cancel of buttons(document).filter(b=>cancelNames.includes(attr(b,'aria-label')) ||
+      cancelNames.includes(attr(b,'title'))).filter(observedCancel)) {
+      for (let el=cancel.parentElement, depth=0; el && depth<10; el=el.parentElement, depth++) {
+        if (el===document.body || el===document.documentElement || el.matches('main,[role="main"]') ||
+            el.closest(excluded)||el.querySelector(excluded)) break;
+        if(!allowed(el)) continue;
+        const bs=buttons(el), cancels=bs.filter(observedCancel), stops=bs.filter(observedStop), sends=bs.filter(sendSentinel);
+        if (!sends.length) continue;
+        const startup=initializing(el), toggle=transcriptToggles(el).length>0;
+        if (!stops.length && !startup && !toggle) continue;
+        if (cancels.length!==1 || stops.length>1 || sends.length!==1) return 'ambiguous';
+        const conflicting=bs.some(b=>{
+          if (cancels.includes(b)||stops.includes(b)||sends.includes(b)||transcriptToggle(b)) return false;
+          const role=controlRole(b,true);
+          return !!role || metadataNames(b).some(n=>unsafeNames.includes(n)||dictationRole(n,true)||cancelTranscriptionNames.includes(n)||finishingNames.includes(n)) ||
+            dangerousId.test(attr(b,'data-testid')+' '+attr(b,'id'));
+        });
+        if (conflicting) return 'ambiguous';
+        // The group/screen-reader announcement can retain "Starting dictation" after
+        // capture is ready. A distinct enabled Stop button is stronger evidence. A
+        // startup label on the Stop control itself, or a disabled/missing Stop, is not.
+        const explicitStartup=stops.some(b=>metadataNames(b).some(n=>startupNames.includes(n)));
+        const phase=explicitStartup||!stops.length||!enabled(stops[0])?'starting':'recording';
+        liveRoots.set(el,{phase,stop:stops[0]});
+        break;
+      }
+    }
+    // Observed post-stop processing state. Its distinct disabled finishing control and
+    // disabled transcript toggle, with cancel-transcription and Send, prove capture has
+    // transitioned to transcription. This is a read-only phase; no control is clicked.
+    const processingRoots=new Set();
+    for(const cancel of buttons(document).filter(b=>cancelTranscriptionNames.includes(attr(b,'aria-label')) ||
+      cancelTranscriptionNames.includes(attr(b,'title'))).filter(b=>observedProcessingControl(b,cancelTranscriptionNames,finishingNames))) {
+      for(let el=cancel.parentElement, depth=0;el&&depth<10;el=el.parentElement,depth++) {
+        if (el===document.body||el===document.documentElement||el.matches('main,[role="main"]') ||
+            el.closest(excluded)||el.querySelector(excluded)) break;
+        if(!allowed(el)) continue;
+        const bs=buttons(el), sends=bs.filter(sendSentinel);
+        const cancels=bs.filter(b=>observedProcessingControl(b,cancelTranscriptionNames,finishingNames));
+        const finishing=bs.filter(b=>observedProcessingControl(b,finishingNames,cancelTranscriptionNames));
+        const toggles=transcriptToggles(el);
+        if (!sends.length||!finishing.length||!toggles.length) continue;
+        if (sends.length!==1||cancels.length!==1||finishing.length!==1||toggles.length!==1) return 'ambiguous';
+        if (!isDisabled(finishing[0])||!isDisabled(toggles[0])) continue;
+        const conflicting=bs.some(b=>{
+          if(sends.includes(b)||cancels.includes(b)||finishing.includes(b)||toggles.includes(b))return false;
+          return !!controlRole(b,true)||metadataNames(b).some(n=>unsafeNames.includes(n)||dictationRole(n,true)||
+            cancelTranscriptionNames.includes(n)||finishingNames.includes(n))||dangerousId.test(attr(b,'data-testid')+' '+attr(b,'id'));
+        });
+        if(conflicting) return 'ambiguous';
+        processingRoots.add(el);
+        break;
+      }
+    }
+    const knownRoots = [...roots,...dotRoots.keys(),...liveRoots.keys(),...processingRoots];
     const finishNames=[...labels.finish,'Транскрибировать'];
     for (const finish of buttons(document).filter(b => finishNames.includes(attr(b,'aria-label')) ||
       finishNames.includes(attr(b,'title'))).filter(b=>controlRole(b,true)==='finish')) {
@@ -128,27 +216,36 @@
         break;
       }
     }
-    const allRoots = [...new Set([...roots,...dotRoots.keys()])];
+    if (processingRoots.size && liveRoots.size) return 'ambiguous';
+    const provenLiveRoots=[...liveRoots.keys(),...processingRoots];
+    const allRoots = [...new Set([...roots,...dotRoots.keys(),...provenLiveRoots])].filter(el=>
+      !provenLiveRoots.some(other=>other!==el && other.contains(el)));
     // Nested roots represent one composer; independent roots are ambiguous.
     const composers = allRoots.filter(el => !allRoots.some(other => other !== el && el.contains(other)));
     if (composers.length !== 1) return composers.length ? 'ambiguous' : 'unavailable';
-    const dot = dotRoots.has(composers[0]);
-    const controls = [];
-    for (const b of buttons(composers[0])) {
-      const role = controlRole(b,dot);
-      if (role) controls.push({ b, role });
+    if(processingRoots.has(composers[0])) return action==='probe'?'transcribing':'unavailable';
+    const live=liveRoots.get(composers[0]);
+    let c;
+    if (live) {
+      if (action==='probe') return live.phase;
+      if (action!=='stop'||live.phase!=='recording') return 'unavailable';
+      c={b:live.stop};
+    } else {
+      const dot = dotRoots.has(composers[0]);
+      const controls = [];
+      for (const b of buttons(composers[0])) {
+        const role = controlRole(b,dot);
+        if (role) controls.push({ b, role });
+      }
+      const starts = controls.filter(c => c.role === 'start');
+      const finishes = controls.filter(c => c.role === 'finish');
+      const active = controls.some(c => c.role !== 'start');
+      if ((starts.length && active) || starts.length > 1 || finishes.length > 1) return 'ambiguous';
+      if (!starts.length && !active) return 'unavailable';
+      if (dot && finishes.length && !controls.some(c=>c.role==='active')) return 'unavailable';
+      if (action === 'probe') return active ? 'recording' : (enabled(starts[0].b) ? 'idle' : 'unavailable');
+      c = action === 'start' && !active ? starts[0] : action === 'stop' && active ? finishes[0] : null;
     }
-    const starts = controls.filter(c => c.role === 'start');
-    const finishes = controls.filter(c => c.role === 'finish');
-    const active = controls.some(c => c.role !== 'start');
-    if ((starts.length && active) || starts.length > 1 || finishes.length > 1) return 'ambiguous';
-    if (!starts.length && !active) return 'unavailable';
-    if (dot && finishes.length && !controls.some(c=>c.role==='active')) return 'unavailable';
-    // Browsers default an untyped form button to submit. Never dispatch such a click.
-    const enabled = b => !b.matches(':disabled') && !b.closest('[aria-disabled="true"],[aria-busy="true"]') &&
-      (b.tagName === 'BUTTON' ? (b.type === 'button' || (!b.form && !b.hasAttribute('type'))) : !b.hasAttribute('type'));
-    if (action === 'probe') return active ? 'recording' : (enabled(starts[0].b) ? 'idle' : 'unavailable');
-    const c = action === 'start' && !active ? starts[0] : action === 'stop' && active ? finishes[0] : null;
     if (!c || !enabled(c.b) || !visible(c.b)) return 'unavailable';
     if (!__doterExact()) return 'offroute';
     // Native invocation can be queued while the renderer is busy. Expired actions and hidden

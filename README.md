@@ -28,7 +28,13 @@ permission prompt in Doter if required. Grant and test microphone access manuall
 
 **Optional Discord mute** is off by default. In Discord Desktop, select **Voice Activity**
 and configure [Push to Mute](https://support.discord.com/hc/en-us/articles/217083547-How-do-I-add-different-Keybinds)
-(not Toggle Mute). In Doter, tick the Discord option and click **Set up Discord…**.
+(not Toggle Mute). In Doter open **Dictation and Discord**, then choose **Set up Discord automatically**.
+The experimental Windows accessibility wizard opens the visible Discord settings, checks the
+existing bindings, selects an unused function key and sends it immediately when the recording
+control is ready. It checks the resulting action and key; unrecognized or ambiguous layouts
+stop with a clear fallback rather than changing unrelated bindings. Live compatibility with
+all Discord versions is not yet verified. The wizard never accesses account tokens.
+For manual setup, use the Advanced option with the countdown:
 After confirming, switch to Discord within 10 seconds and click Record Keybind for
 Push to Mute. Doter sends one press of the selected key only to a supported foreground
 Discord Desktop installation. It will not press the key if a modifier is held, the key

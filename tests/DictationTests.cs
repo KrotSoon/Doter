@@ -18,7 +18,7 @@ class DictationTests {
   internal readonly Lease lease=new Lease();internal readonly DictationSession session;
   internal Func<string,Task<string>> custom;
   internal readonly DictationSettings prefs=new DictationSettings{Enabled=true,Discord=true};
-  internal Fixture(){session=new DictationSession(Read,()=>eligible,()=>lease,x=>warnings++,()=>clock);}
+  internal Fixture(){session=new DictationSession(Read,()=>eligible,()=>lease,x=>warnings++,()=>clock,ms=>{clock+=ms;return Task.FromResult(0);});}
   Task<string> Read(string op){
    if(custom!=null)return custom(op);
    if(op=="probe")return Task.FromResult(state);
@@ -47,7 +47,7 @@ class DictationTests {
   f=new Fixture();f.state="recording";await f.Toggle();Expect(f.stops==0&&f.lease.held==0,"does not adopt a manually-started recording");
   f=new Fixture();f.state="ambiguous";await f.Toggle();Expect(f.starts==0&&f.lease.held==0,"ambiguous controls fail closed");
   f=new Fixture();await f.Toggle();int finishTries=0;f.custom=x=>{if(x=="stop")finishTries++;return Task.FromResult("unavailable");};await f.Toggle();
-  Expect(finishTries==1&&f.warnings==1&&f.lease.disposed==1,"second press with missing probe tries bounded finish before release");
+  Expect(finishTries==0&&f.warnings==1&&f.lease.disposed==1,"second press with missing probe waits without blind stop before release");
   f=new Fixture();await f.Toggle();f.state="idle";await f.session.Check();Expect(!f.session.Active&&f.lease.disposed==1,"manual cancel releases");
   f=new Fixture();await f.Toggle();f.session.Reset(true);f.session.Reset(true);Expect(!f.session.Active&&f.lease.disposed==1,"navigation/exit reset releases once");
   f=new Fixture();await f.Toggle();await f.session.BeforeHide();Expect(!f.session.Active&&f.stops==1&&f.lease.disposed==1,"hide finishes and releases");
@@ -59,12 +59,62 @@ class DictationTests {
    if(x=="start"){f2.starts++;f2.state="recording";return hung.Task;}
    return Task.FromResult(f2.state);};
   await f.Toggle();Expect(f.session.Active&&f.lease.disposed==0,"missing start ACK reconciles active recorder without releasing Discord");
+  f.session.Reset(false);f=new Fixture();f2=f;
+  var pendingStart=new TaskCompletionSource<string>();
+  f.custom=x=>{
+   if(x=="start"){f2.starts++;return pendingStart.Task;}
+   if(x=="stop"){f2.stops++;return Task.FromResult("unavailable");}
+   return Task.FromResult(f2.state);};
+  var starting=f.Toggle();
+  Expect(!await f.session.BeforeHide()&&f.lease.disposed==0&&f.stops==0,"hide is declined while an asynchronous Start click is pending");
+  f.state="recording";pendingStart.SetResult("started");await starting;
+  Expect(f.session.Active&&f.lease.disposed==0,"declined hide retains startup epoch and reaches recording");
   f.session.Reset(false);f=new Fixture();f2=f;int stopAttempts=0;await f.Toggle();
   f.custom=x=>{if(x=="stop")stopAttempts++;return Task.FromResult("unavailable");};await f.session.Check();
-  Expect(stopAttempts==1&&f.lease.disposed==1&&f.warnings==1,"lost controls trigger bounded finish, release and explicit warning");
+  Expect(f.lease.disposed==0&&f.session.Active,"temporary missing controls keep owned lease");
+  f.clock+=3100;await f.session.Check();
+  Expect(stopAttempts==0&&f.lease.disposed==1&&f.warnings==1,"lost controls time out without blind stop, release and warn");
+  f=new Fixture();f2=f;int startupProbes=0;f.custom=x=>{
+   if(x=="start"){f2.starts++;f2.state="starting";return Task.FromResult("started");}
+   if(x=="stop"){f2.stops++;return Task.FromResult("unavailable");}
+   if(f2.state=="starting"&&++startupProbes>=24)f2.state="recording";return Task.FromResult(f2.state);};
+  await f.Toggle();
+  Expect(f.session.Active&&f.starts==1&&f.stops==0&&f.lease.disposed==0&&startupProbes>=24,"slow real startup becomes recording without premature stop");
+  f=new Fixture();f2=f;f.custom=x=>{
+   if(x=="start"){f2.starts++;f2.state="starting";return Task.FromResult("started");}
+   if(x=="stop"){f2.stops++;return Task.FromResult("unavailable");}
+   return Task.FromResult(f2.state);};
+  await f.Toggle();
+  Expect(!f.session.Active&&f.starts==1&&f.stops==0&&f.lease.disposed==1&&f.warnings==1&&f.clock>=12000,"stalled startup never clicks Stop and eventually releases with warning");
+  f=new Fixture();f2=f;await f.Toggle();
+  f.custom=x=>{
+   if(x=="stop"){f2.stops++;f2.state="unavailable";return Task.FromResult("stopped");}
+   return Task.FromResult(f2.state);};
+  await f.Toggle();f.clock+=2500;await f.session.Check();await f.Toggle();
+  Expect(f.session.Active&&f.stops==1&&f.lease.disposed==0,"transient transcription UI and repeated hotkey do not duplicate Stop");
+  f.state="idle";await f.session.Check();
+  Expect(!f.session.Active&&f.stops==1&&f.lease.disposed==1,"recorder idle releases after one stop");
+  f=new Fixture();f2=f;await f.Toggle();
+  f.custom=x=>{if(x=="stop"){f2.stops++;return Task.FromResult("stopped");}return Task.FromResult("recording");};
+  await f.Toggle();f.clock+=8100;await f.session.Check();
+  Expect(!f.session.Active&&f.stops==1&&f.lease.disposed==1&&f.warnings==1,"stale acknowledged Stop expires without clicking again");
+  f=new Fixture();f2=f;await f.Toggle();
+  f.custom=x=>{if(x=="stop"){f2.stops++;return Task.FromResult("stopped");}return Task.FromResult(f2.state);};
+  await f.Toggle();f.state="transcribing";await f.session.Check();
+  Expect(f.session.Active&&f.stops==1&&f.lease.disposed==1&&!await f.session.TrySettings(),"explicit transcribing releases hold while waiting for draft");
+  f.state="idle";await f.session.Check();Expect(!f.session.Active&&f.lease.disposed==1,"draft arrival retires transcribing session without another keyup");
+  f=new Fixture();f2=f;await f.Toggle();
+  f.custom=x=>{if(x=="stop"){f2.stops++;return Task.FromResult("stopped");}return Task.FromResult(f2.state);};
+  await f.Toggle();f.state="transcribing";await f.session.Check();f.state="recording";await f.session.Check();
+  Expect(!f.session.Active&&f.stops==1&&f.lease.disposed==1&&f.warnings==1&&!await f.session.TrySettings(),"recorder reappearance after key release warns, blocks settings, no repeated stop");
+  Expect(!await f.session.BeforeHide(),"recorder reappearance blocks hiding window");
+  f=new Fixture();await f.Toggle();f.state="unavailable";await f.session.Check();f.clock+=1500;f.state="recording";await f.session.Check();
+  Expect(f.session.Active&&f.stops==0&&f.lease.disposed==0,"recording recovers from short UI gap");
   f=new Fixture();var pending=new TaskCompletionSource<string>();f.custom=x=>pending.Task;Task running=f.Toggle();f.session.Reset(false);pending.SetResult("idle");await running;Expect(f.lease.held==0&&f.starts==0,"late result after target change has no effect");
  }
  static void Helpers(){
+  Expect(DiscordHold.HeldShortcutNames((int)Keys.D,k=>k==0x11||k==0x12||k==0x10||k==(int)Keys.D)=="Ctrl + Alt + Shift + D","diagnostic only names held modifiers and configured base key");
+  Expect(DiscordHold.HeldShortcutNames((int)Keys.D,k=>k==(int)Keys.X)=="","unrelated typing keys are not inspected or reported");
   int key=(int)Keys.F13;var edges=new List<bool>();Func<int,bool,bool> send=(k,up)=>{edges.Add(up);return true;};
   int result=DiscordHold.RunLease(new StringReader("HOLD\nALIVE\n"),new StringWriter(),key,()=>true,k=>false,()=>false,send,100,1000);
   Expect(result==0&&edges.Count==2&&!edges[0]&&edges[1],"stdin EOF releases owned key (normal exit and host crash)");
@@ -120,6 +170,66 @@ class DictationTests {
   Expect(DictationHotkeys.CheckGate(true,true,true,false,true)==DictationHotkeys.Gate.Keys,"held shortcut or modifier cannot record");
   Expect(DictationHotkeys.CheckGate(true,true,false,true,true)==DictationHotkeys.Gate.Busy,"busy recorder cannot accept another start");
  }
+ class FakeSetup:DiscordSetup.IDriver{
+  internal readonly List<DiscordSetup.Row> rows=new List<DiscordSetup.Row>();internal int adds,sets,records,closes;internal bool open=true,close=true,capture=true,mutateOther=false,wrongKey=false;
+  static DiscordSetup.Row Copy(DiscordSetup.Row r){return new DiscordSetup.Row{Id=r.Id,ActionSignature=r.ActionSignature,KeySignature=r.KeySignature,Action=r.Action,Empty=r.Empty,Enabled=r.Enabled,Capture=r.Capture,ExactKey=r.ExactKey,UsedFunctionKeys=(int[])r.UsedFunctionKeys.Clone()};}
+  internal void AddFixture(string id,DiscordSetup.ActionKind kind,int key=0,bool enabled=true){
+   rows.Add(new DiscordSetup.Row{Id=id,ActionSignature=kind.ToString(),KeySignature=key==0?"":((Keys)key).ToString(),Action=kind,Empty=key==0,Enabled=enabled,ExactKey=key,UsedFunctionKeys=key==0?new int[0]:new[]{key}});
+  }
+  public bool OpenKeybinds(){return open;}
+  public List<DiscordSetup.Row> ReadRows(){return rows.ConvertAll(Copy);}
+  public bool AddRow(){adds++;AddFixture("added"+adds,DiscordSetup.ActionKind.Unassigned);if(mutateOther&&rows.Count>1)rows[0].KeySignature="changed";return true;}
+  public bool SelectPushToMute(string id){sets++;var r=rows.Find(x=>x.Id==id);r.Action=DiscordSetup.ActionKind.PushToMute;r.ActionSignature=r.Action.ToString();return true;}
+  public bool RecordAndPress(string id,int key){records++;if(!capture)return false;var r=rows.Find(x=>x.Id==id);r.Empty=false;r.ExactKey=wrongKey?key+1:key;r.UsedFunctionKeys=new[]{r.ExactKey};r.KeySignature=((Keys)r.ExactKey).ToString();return true;}
+  public bool CloseKeybinds(){closes++;return close;}
+ }
+ static void DiscordSetupTests(){
+  var f=new FakeSetup();int preferred=(int)Keys.F13,other=preferred+1;
+  f.AddFixture("existing",DiscordSetup.ActionKind.PushToMute,preferred);
+  var r=DiscordSetup.Run(f,preferred,0,(int)Keys.D,false,()=>true);
+  Expect(r.Status==DiscordSetup.Stage.Ready&&r.Key==preferred&&f.adds==0&&f.records==0&&f.closes==1,"compatible existing Push to Mute reused without editing");
+  f.close=false;r=DiscordSetup.Run(f,preferred,0,(int)Keys.D,false,()=>true);
+  Expect(r.Status==DiscordSetup.Stage.ReadyCloseManually&&r.Key==preferred,"verified binding distinguished from closed settings");
+  f=new FakeSetup();f.AddFixture("one",DiscordSetup.ActionKind.PushToMute,preferred+1);f.AddFixture("two",DiscordSetup.ActionKind.PushToMute,preferred+2);
+  r=DiscordSetup.Run(f,preferred,0,(int)Keys.D,false,()=>true);
+  Expect(r.Status==DiscordSetup.Stage.UnsupportedRows&&f.adds==0&&f.records==0,"ambiguous compatible existing bindings never duplicated");
+  f=new FakeSetup();f.AddFixture("foreign",DiscordSetup.ActionKind.Other,preferred);f.AddFixture("empty",DiscordSetup.ActionKind.PushToMute);
+  r=DiscordSetup.Run(f,preferred,0,(int)Keys.D,false,()=>true);
+  Expect(r.Status==DiscordSetup.Stage.Ready&&r.Key==other&&f.adds==0&&f.sets==0&&f.records==1&&f.rows[0].ExactKey==preferred,"choose free function key, reuse unbound Push to Mute only");
+  f=new FakeSetup();f.AddFixture("empty",DiscordSetup.ActionKind.Unassigned);
+  r=DiscordSetup.Run(f,preferred,0,(int)Keys.D,false,()=>true);
+  Expect(r.Status==DiscordSetup.Stage.Ready&&f.adds==1&&f.sets==1&&f.records==1&&f.rows[0].Action==DiscordSetup.ActionKind.Unassigned,"unassigned row not reused without opt-in");
+  f=new FakeSetup();f.AddFixture("empty",DiscordSetup.ActionKind.Unassigned);
+  r=DiscordSetup.Run(f,preferred,0,(int)Keys.D,true,()=>true);
+  Expect(r.Status==DiscordSetup.Stage.Ready&&f.adds==0&&f.sets==1&&f.records==1,"explicit consent allows one empty row");
+  f=new FakeSetup();f.AddFixture("empty1",DiscordSetup.ActionKind.Unassigned);f.AddFixture("empty2",DiscordSetup.ActionKind.Unassigned);
+  r=DiscordSetup.Run(f,preferred,0,(int)Keys.D,true,()=>true);
+  Expect(r.Status==DiscordSetup.Stage.UnsupportedRows&&f.adds==0&&f.sets==0,"ambiguous empty rows not mutated");
+  f=new FakeSetup();f.AddFixture("disabled",DiscordSetup.ActionKind.PushToMute,0,false);
+  r=DiscordSetup.Run(f,preferred,preferred,(int)Keys.D,false,()=>true);
+  Expect(r.Status==DiscordSetup.Stage.Ready&&r.Key!=preferred&&f.rows[0].Empty&&!f.rows[0].Enabled,"disabled existing binding and current shortcut preserved");
+  f=new FakeSetup();
+  for(int i=0;i<12;i++)f.AddFixture("r"+i,DiscordSetup.ActionKind.Other,preferred+i);
+  r=DiscordSetup.Run(f,preferred,0,(int)Keys.D,false,()=>true);
+  Expect(r.Status==DiscordSetup.Stage.NoFreeKey&&f.adds==0&&f.records==0,"no available key means no mutation");
+  f=new FakeSetup();f.AddFixture("foreign",DiscordSetup.ActionKind.Other,preferred);f.mutateOther=true;
+  r=DiscordSetup.Run(f,preferred,0,(int)Keys.D,false,()=>true);
+  Expect(r.Status==DiscordSetup.Stage.AddFailed&&f.sets==0&&f.records==0&&r.Changed,"unexpected unrelated row change aborts immediately");
+  f=new FakeSetup();f.capture=false;r=DiscordSetup.Run(f,preferred,0,(int)Keys.D,true,()=>true);
+  Expect(r.Status==DiscordSetup.Stage.CaptureUnconfirmed&&r.Changed&&f.records==1&&f.closes==0,"unconfirmed capture never claims success, leaves partial row");
+  f=new FakeSetup();f.wrongKey=true;r=DiscordSetup.Run(f,preferred,0,(int)Keys.D,true,()=>true);
+  Expect(r.Status==DiscordSetup.Stage.VerifyFailed&&r.Changed&&f.closes==0,"wrong key readback is not accepted");
+  f=new FakeSetup();r=DiscordSetup.Run(f,preferred,0,(int)Keys.D,true,()=>false);
+  Expect(r.Status==DiscordSetup.Stage.Interrupted&&f.adds==0&&f.records==0,"cancelled before navigation, no edits");
+  int pulses=0,probes=0;long elapsed=0;
+  Func<int,uint> pair=k=>{pulses++;return 2;};Func<int,bool,bool> release=(k,up)=>true;
+  var pulse=DiscordHold.RunRecorderPulse(preferred,()=>{probes++;return true;},()=>elapsed,k=>false,()=>false,pair,release);
+  Expect(pulse==DiscordHold.BindResult.Sent&&pulses==1&&probes==2,"fast recorder pulse rechecks capture and emits one pair");
+  pulse=DiscordHold.RunRecorderPulse(preferred,()=>{elapsed=1600;return true;},()=>elapsed,k=>false,()=>false,pair,release);
+  Expect(pulse==DiscordHold.BindResult.Expired&&pulses==1,"recorder pulse expires after slow UI checks before sending");
+  elapsed=0;probes=0;pulse=DiscordHold.RunRecorderPulse(preferred,()=>++probes==1,()=>elapsed,k=>false,()=>false,pair,release);
+  Expect(pulse==DiscordHold.BindResult.WrongApp&&pulses==1,"lost capture or foreground aborts before sending");
+ }
  static void Binding(){
   int key=(int)Keys.F13, pairs=0, releases=0;
   Func<int,uint> pair=k=>{pairs++;return 2;};
@@ -156,7 +266,7 @@ class DictationTests {
   File.WriteAllText(path,"{broken");s=DictationSettings.Load(path);Expect(!s.Enabled&&!s.Discord,"corrupt file falls back to disabled");
  }
  static int Main(string[] args){
-  try{Sessions().GetAwaiter().GetResult();Helpers();Binding();HotApply();Settings(args[0]);Console.WriteLine(count+" native assertions passed");return 0;}
+  try{Sessions().GetAwaiter().GetResult();Helpers();Binding();DiscordSetupTests();HotApply();Settings(args[0]);Console.WriteLine(count+" native assertions passed");return 0;}
   catch(Exception e){Console.Error.WriteLine(e);return 1;}
  }
 }
