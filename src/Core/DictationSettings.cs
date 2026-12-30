@@ -67,6 +67,7 @@ internal sealed class DictationSettings {
  public int Modifiers {get;set;}
  public int Key {get;set;}
  public bool Discord {get;set;}
+ public bool AutoSend {get;set;}
  public int MuteKey {get;set;}
  public DictationSettings(){Modifiers=3; Key=(int)Keys.D; MuteKey=(int)Keys.F13;}
  public bool Valid(){
@@ -106,7 +107,7 @@ internal sealed class DictationSettings {
   internal string Commit(Action<DictationSettings> change){
    var next=Copy(Current);change(next);
    if(!next.Valid())return L("Choose different, supported keys for dictation and Discord.","Выбери разные поддерживаемые клавиши для диктовки и Discord.");
-   if(next.Enabled==Current.Enabled&&next.Modifiers==Current.Modifiers&&next.Key==Current.Key&&next.Discord==Current.Discord&&next.MuteKey==Current.MuteKey)return null;
+   if(next.Enabled==Current.Enabled&&next.Modifiers==Current.Modifiers&&next.Key==Current.Key&&next.Discord==Current.Discord&&next.AutoSend==Current.AutoSend&&next.MuteKey==Current.MuteKey)return null;
    try{
     string error=apply(next);if(!String.IsNullOrEmpty(error))return error;
     Current=Copy(next);return null;
@@ -157,8 +158,10 @@ internal sealed class DictationSettings {
   var on=check("dictationEnabled",L("Global shortcut","Глобальная горячая клавиша"));
   var key=button("dictationShortcut",state.Current.Chord(),false);key.MinimumSize=new Size(210,36);
   key.AccessibleName=L("Change dictation shortcut","Изменить горячую клавишу диктовки");
-  var help=label(L("Press once to record, again to transcribe. The draft is never sent automatically.","Нажми один раз для записи, ещё раз — для расшифровки. Черновик не отправляется автоматически."),false);
-  var global=card("globalCard");add(global,new Control[]{on,key,help});
+  var help=label(L("Press once to record, again to transcribe. Sending is normally manual.","Нажми один раз для записи, два раза - для расшифровки. По умолчанию отправка ручная."),false);
+  var autoSend=check("dictationAutoSend",L("Auto-send after second shortcut press","Автоотправка после второго нажатия"));
+  var autoHelp=label(L("Sends a new draft in the current chat only if the editor was empty before dictation. The web page cannot distinguish a transcript from a restored draft in every case. Only enable if you accept this risk.","Отправляет новый черновик в текущем чате только если поле было пустым до диктовки. Веб-страница не всегда отличает транскрипт от восстановленного черновика. Включайте только если принимаете этот риск."),false);
+  var global=card("globalCard");add(global,new Control[]{on,key,help,autoSend,autoHelp});
   var mute=check("discordAutoMute",L("Automatically mute Discord while dictating","Автоматически выключать микрофон Discord при диктовке"));
   var muteStatus=label("",true);muteStatus.Name="discordMuteStatus";
   var offlineSetup=button("configureDiscord",L("Set up Discord","Настроить Discord"),true);
@@ -199,7 +202,7 @@ internal sealed class DictationSettings {
   Action sync=()=>{
    updating=true;
    var current=state.Current;
-   on.Checked=current.Enabled;mute.Checked=current.Discord;
+   on.Checked=current.Enabled;mute.Checked=current.Discord;autoSend.Checked=current.AutoSend;autoSend.Enabled=!running;
    on.Enabled=!running;key.Enabled=!running;mute.Enabled=!running;
    on.Text=L("Global shortcut: ","Глобальная горячая клавиша: ")+(current.Enabled?L("ON","ВКЛ"):L("OFF","ВЫКЛ"));
    if(!capture)key.Text=current.Chord();
@@ -250,6 +253,7 @@ internal sealed class DictationSettings {
   on.CheckedChanged+=(s,e)=>{
    if(updating)return;clearError();commit(p=>p.Enabled=on.Checked);
   };
+  autoSend.CheckedChanged+=(s,e)=>{if(updating)return;clearError();commit(p=>p.AutoSend=autoSend.Checked);};
   mute.CheckedChanged+=(s,e)=>{
    if(updating)return;clearError();
    if(mute.Checked){if(!enableMute(pendingKey!=0?pendingKey:state.Current.MuteKey,false))sync();}

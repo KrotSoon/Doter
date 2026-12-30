@@ -33,6 +33,19 @@ class DictationTests {
   public override Task<string> ReadLineAsync(){return ++n==1?Task.FromResult("HOLD"):forever.Task;}
  }
  static async Task Sessions(){
+  Expect(!new DictationSettings().AutoSend,"automatic send defaults OFF");
+  var auto=new Fixture();auto.prefs.AutoSend=true;int arms=0,stops=0,polls=0;
+  auto.custom=x=>{
+   if(x.StartsWith("auto-arm:")){arms++;return Task.FromResult("armed");}
+   if(x.StartsWith("auto-stop:")){stops++;return Task.FromResult("stopped");}
+   if(x.StartsWith("auto-check:")){polls++;return Task.FromResult(polls==1?"transcribing":"idle");}
+   if(x=="start"){auto.state="recording";return Task.FromResult("started");}
+   return Task.FromResult(auto.state);
+  };
+  await auto.Toggle();await auto.Toggle();await auto.session.Check();await auto.session.Check();
+  Expect(arms==1&&stops==1&&polls==2&&!auto.session.Active,"opt-in second hotkey alone authorizes guarded auto-check");
+  auto=new Fixture();auto.prefs.AutoSend=true;auto.custom=x=>{if(x.StartsWith("auto-"))throw new Exception("manual start must not arm");if(x=="manual-start"){auto.state="recording";return Task.FromResult("started");}return Task.FromResult(auto.state);};
+  await auto.session.StartManual(auto.prefs);Expect(auto.session.Active,"manual Dictate does not arm send");
   var settle=new Fixture();var delay=new TaskCompletionSource<int>();
   settle.waitOverride=ms=>{Expect(ms==250,"only Discord start waits 250 ms");return delay.Task;};
   var settlingStart=settle.Toggle();Expect(settle.lease.held==1&&settle.starts==0&&!settlingStart.IsCompleted,"key held before recording begins");
@@ -347,6 +360,7 @@ class DictationTests {
   var s=DictationSettings.Load(path);
   Expect(!s.Enabled&&!s.Discord&&s.Valid(),"preferences opt out by default");s.Enabled=true;s.Discord=true;
   Expect(s.Save(path)&&DictationSettings.Load(path).Discord&&DictationSettings.Load(path).Chord()=="Ctrl+Alt+D","settings roundtrip without touching Dot config");
+  s.AutoSend=true;Expect(s.Save(path)&&DictationSettings.Load(path).AutoSend,"explicit auto-send preference roundtrip");
   s.Key=s.MuteKey;Expect(!s.Valid()&&!s.Save(path),"same key conflict refused");
   s.Key=(int)Keys.F12;Expect(!s.Valid(),"reserved F12 refused");
   s.Key=(int)Keys.A;s.Modifiers=0;Expect(!s.Valid(),"unmodified typing cannot start a global recorder");

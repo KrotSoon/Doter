@@ -24,7 +24,7 @@ while Doter is running, including when minimized. In Logi Options+,
 assign the same keystroke to your thumb button.
 
 Press once to open the selected Dot and use its **Dictate** microphone;
-press again to transcribe. Review or edit the draft and send it yourself.
+press again to transcribe. By default, review or edit the draft and send it yourself.
 This does not start a live voice call and does not use Windows dictation.
 If the microphone is unavailable, the page layout is unrecognized, or
 another application owns the shortcut, Doter won't guess which button
@@ -113,3 +113,7 @@ Windows accepting a key press does **not** confirm mute in Discord. Test both mu
 If a clipped Push-to-Mute sound is audible when dictation starts, you can separately disable `Activate PTT` and `Deactivate PTT` in Discord → Voice & Video → Sounds. The ordinary mute/unmute notifications can remain on. Doter does not change these sound settings.
 
 Если при начале диктовки слышен обрывок звука Push-to-Mute, можно отдельно отключить `Activate PTT` и `Deactivate PTT` в Discord → Голос и видео → Звуки. Обычные звуки выключения и включения микрофона можно оставить. Doter не меняет эти настройки.
+
+Optional Auto-send (off by default) sends the new draft after a second dictation shortcut press only when the composer was empty initially, the same page shows recording and transcription processing, and the new text settles with an enabled Send button. Observed edits, navigation, cancellation, timeout, hidden windows or ambiguity leave the draft for manual sending. The website does not expose a reliable transcript operation identity; a hypothetical automatically restored draft can be indistinguishable from a transcript. Enable only if you accept this residual risk, and disable it anytime in Dictation settings.
+
+Автоотправка (по умолчанию выключена) отправляет новый черновик после второго нажатия горячей клавиши только если поле изначально пустое, та же страница показывает запись и обработку, а новый текст стабилен и кнопка отправки доступна. При обнаруженном вводе, переходе, отмене, таймауте, скрытии или неоднозначности черновик остаётся. Сайт не предоставляет достоверный идентификатор транскрипта; автоматически восстановленный черновик гипотетически может выглядеть как транскрипт. Включайте только с пониманием этого риска; настройку можно отключить в любой момент.

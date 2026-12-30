@@ -195,6 +195,16 @@ partial class MainWindow {
  }
  bool CanDictate(){return !recoveringVisibility&&CanMonitorDictation();}
  async Task<string> ReadDictation(string action){
+  if(action.StartsWith("auto-",StringComparison.Ordinal)){
+   int colon=action.IndexOf(':');if(colon<0)return "unavailable";
+   string command=action.Substring(0,colon),token=action.Substring(colon+1);
+   if(!CanDictate()||SettingsBusy||animating||!HasMainForeground()||!dictationPrefs.AutoSend||!System.Text.RegularExpressions.Regex.IsMatch(token,"^[a-f0-9]{32}$")){
+    if(command=="auto-stop"&&CanMonitorDictation())return await ReadDictation("stop");
+    return "offroute";
+   }
+   if(command!="auto-arm"&&command!="auto-stop"&&command!="auto-check")return "unavailable";
+   return await ExecuteManualBridge(command,token,ManualDeadline());
+  }
   bool manualStart=action=="manual-start",starting=action=="start"||manualStart;
   // Manual entry is independent of the dormant global shortcut. Once acquired,
   // the helper's own reserved mute key is intentionally held.

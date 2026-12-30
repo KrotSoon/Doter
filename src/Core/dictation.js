@@ -1,13 +1,13 @@
 (() => {
   'use strict';
   // This expression is injected by PortableConfig.Script into the selected Dot only.
-  // Read control metadata, not draft/chat contents. No polling, media access or submit().
+  // Default actions only inspect control metadata. Explicit opt-in auto-send inspects the active editor locally; no draft content crosses the native boundary or reaches logs.
   const entryAction = __DOTER_DICTATION_ACTION__;
   const entryDeadline = __DOTER_DICTATION_EXPIRES__;
   function evaluate(action, expires, expected) {
   try {
     if (typeof __doterExact !== 'function' || !__doterExact()) return 'offroute';
-    if (!['probe', 'start', 'stop', 'target'].includes(action)) return 'unavailable';
+    if (!['probe', 'start', 'stop', 'target','auto-snapshot'].includes(action)) return 'unavailable';
 
     const labels = {
       start: ['Dictate', 'Dictate button', 'Start dictation', 'Диктовать', 'Начать диктовку', 'Кнопка диктовки'],
@@ -225,6 +225,20 @@
     // Nested roots represent one composer; independent roots are ambiguous.
     const composers = allRoots.filter(el => !allRoots.some(other => other !== el && el.contains(other)));
     if (composers.length !== 1) return composers.length ? 'ambiguous' : 'unavailable';
+    if(action==='auto-snapshot'){
+      const scope=composers[0];
+      if(processingRoots.has(scope))return {scope,phase:'transcribing'};
+      if(liveRoots.has(scope))return {scope,phase:liveRoots.get(scope).phase};
+      const editorCandidates=[...scope.querySelectorAll('textarea,#prompt-textarea,[data-testid="prompt-textarea"],[contenteditable="true"],[role="textbox"]')].filter(e=>allowed(e)&&!e.matches(':disabled,[readonly],[aria-readonly="true"]'));
+      const editors=editorCandidates.filter(e=>!editorCandidates.some(other=>other!==e&&e.contains(other)));
+      const bs=buttons(scope), sends=bs.filter(sendSentinel);
+      const starters=bs.filter(b=>controlRole(b,dotRoots.has(scope))==='start'&&enabled(b));
+      if(editors.length!==1||sends.length!==1||starters.length!==1||sends[0].tagName!=='BUTTON'||attr(sends[0],'data-testid')!=='send-button'||sends[0].hasAttribute('formaction'))return null;
+      const editor=editors[0];
+      if(editor.querySelector('img,video,audio,[contenteditable="false"],[data-attachment-id]')||scope.querySelector('[data-testid*="attachment"],[data-testid*="upload"],[role="alert"]'))return null;
+      const text=editor.tagName==='TEXTAREA'?editor.value:editor.textContent;
+      return {scope,phase:'idle',editor,text,send:sends[0]};
+    }
     if(processingRoots.has(composers[0])) return action==='probe'?'transcribing':'unavailable';
     const live=liveRoots.get(composers[0]);
     let c;
@@ -278,7 +292,42 @@
     const random = crypto.getRandomValues.bind(crypto);
     if (!Number.isSafeInteger(initialPolicyEpoch) || initialPolicyEpoch<0) return 'unavailable';
     let enabled = initialEnabled === true, pending = null, policyEpoch=initialPolicyEpoch, installed=false;
-    const invalidate = () => {pending = null;};
+    let auto=null;
+    const invalidate = () => {pending = null;auto=null;};
+    const safeAuto=()=>__doterExact()&&document.visibilityState==='visible'&&document.hasFocus()&&!document.querySelector('[role="alert"],dialog[open],[aria-modal="true"]');
+    const autoScope=s=>auto&&s&&s.scope&&(s.scope===auto.initial||auto.anchor.contains(s.scope))&&auto.anchor.isConnected;
+    const autoCommand=(action,arg,deadline)=>{
+      const probe=()=>evaluate('probe',0,null);
+      if(!Number.isFinite(deadline)||Date.now()>deadline||!safeAuto()||typeof arg!=='string'||!/^[a-f0-9]{32}$/.test(arg)){auto=null;return action==='auto-stop'?evaluate('stop',deadline,null):probe();}
+      const s=evaluate('auto-snapshot',0,null);
+      if(action==='auto-arm'){
+        auto=null;
+        if(!s||s.phase!=='idle'||s.text.trim()!==''||!s.scope.parentElement)return 'unavailable';
+        const anchor=s.scope.parentElement;
+        if(anchor.matches('html,body,main,[role="main"]'))return 'unavailable';
+        auto={id:arg,href:location.href,initial:s.scope,anchor,phase:'armed',until:Date.now()+105000,sample:null};
+        return 'armed';
+      }
+      const valid=auto&&auto.id===arg&&auto.href===location.href&&Date.now()<=auto.until&&autoScope(s);
+      if(action==='auto-stop'){
+        const accepted=valid&&auto.phase==='armed'&&s.phase==='recording';
+        if(!accepted)auto=null;
+        const result=evaluate('stop',deadline,null);
+        if(accepted&&result==='stopped'){auto.phase='stopped';auto.until=Date.now()+15000;}else auto=null;
+        return result;
+      }
+      if(!valid){auto=null;return probe();}
+      if(s.phase==='transcribing'&&(auto.phase==='stopped'||auto.phase==='processing')){auto.phase='processing';return 'transcribing';}
+      if(s.phase==='recording'&&auto.phase==='stopped')return 'recording';
+      if(s.phase!=='idle'||auto.phase!=='processing'||typeof s.text!=='string'||!s.text.trim()||s.text.length>20000||s.send.matches(':disabled')||s.send.closest('[aria-disabled="true"],[aria-busy="true"]')||!s.send.isConnected){auto=null;return probe();}
+      if(!auto.sample){auto.sample={editor:s.editor,send:s.send,text:s.text,at:Date.now()};return 'auto-wait';}
+      if(auto.sample.editor!==s.editor||auto.sample.send!==s.send||auto.sample.text!==s.text){auto=null;return probe();}
+      if(Date.now()-auto.sample.at<500)return 'auto-wait';
+      // Consume before click: no retries, even if the click has no visible ACK.
+      auto=null;
+      if(safeAuto()&&Date.now()<=deadline&&s.send.isConnected&&!s.send.matches(':disabled'))s.send.click();
+      return 'idle';
+    };
     function fresh(ticket) {
       return !!pending && pending.ticket === ticket && pending.generation===policyEpoch && pending.href === location.href &&
         Date.now() <= pending.until && __doterExact() && document.visibilityState === 'visible' &&
@@ -286,6 +335,7 @@
     }
     function command(key, action, arg, deadline) {
       if (key !== secret || !installed || typeof __doterExact !== 'function') return 'unavailable';
+      if (['auto-arm','auto-stop','auto-check'].includes(action))return autoCommand(action,arg,deadline);
       if (action === 'configure') {
         if (!__doterExact() || !Number.isFinite(deadline) || Date.now()>deadline || !arg ||
             typeof arg.enabled!=='boolean' || !Number.isSafeInteger(arg.generation) || arg.generation<policyEpoch)
@@ -318,7 +368,10 @@
     window.addEventListener('popstate',invalidate,true);
     window.addEventListener('hashchange',invalidate,true);
     if (window.navigation) window.navigation.addEventListener('navigate',invalidate);
+    for(const event of ['beforeinput','input','paste','drop','pointerdown','compositionstart'])window.addEventListener(event,e=>{if(e.isTrusted)auto=null;},true);
+    window.addEventListener('keydown',e=>{if(e.isTrusted&&!['Control','Alt','Shift','Meta'].includes(e.key))auto=null;},true);
     window.addEventListener('click',event=>{
+      if(event.isTrusted)auto=null;
       if (!enabled || event.isTrusted !== true || !__doterExact()) return;
       if (!event.cancelable || event.defaultPrevented || event.button!==0) { invalidate(); return; }
       const target = evaluate('target',0,null);
