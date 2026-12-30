@@ -42,13 +42,21 @@ responding or exits; it does not change Discord settings or deliberately unmute 
 Windows accepting a key event is not confirmation from Discord: test the binding first.
 Discord in a browser and Discord Push to Talk mode are not supported.
 
+Dictation and Discord settings apply as soon as you press Save, with the current
+Doter chat and unsent draft unchanged. Open them directly using the three-dot
+menu → Dictation and Discord; the general Settings dialog is also supported.
+Changing the Codex usage option applies immediately (disabling it clears displayed
+usage numbers and stops scheduling new reads; an already-started refresh may finish).
+Changing the selected Dot or notification-control mode requires explicitly
+confirming a close and reopening Doter. Finish active dictation before opening settings.
+
 ## What it does
 
 - A compact, freely resizable chat window with Windows minimize/restore transitions, pinning and theme adaptation.
 - A floating local animated pet, with quick access to chat, calls and Activity.
 - The separate call window shows the actual call-control card rather than a duplicate chat. If the site layout changes and the card cannot be identified, the degraded view exposes a stop/close control instead of conversation content.
 - Optional work/Codex usage meter: reads supported account rate-limit information using the installed Codex CLI's app-server after explicit opt-in. Only enable it if the local Codex account matches the Dot account. No model is invoked by a refresh. The native helper invokes only the installed signed official Codex CLI, without a shell or additional model call. If the required trusted CLI or quota data are unavailable, the meter shows unavailable/missing values rather than fabricated percentages.
-- Optional features remain disabled after first-run Dot selection. Use the Doter menu → Settings to configure them, then reopen Doter.
+- Optional features remain disabled after first-run Dot selection. Use the Doter menu → Settings to configure them. Only changing the selected Dot or notification-control mode requires reopening Doter.
 - Optional notification suppression for the official ChatGPT app while this chat window is open. This affects the app's banners/sound, not just one Dot, so it is off by default. The original settings are restored on minimize/exit.
 
 ## Important: computer access

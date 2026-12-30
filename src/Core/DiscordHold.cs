@@ -104,6 +104,7 @@ internal sealed class DiscordHold : IDictationHold {
   return BindResult.ReleaseUnconfirmed;
  }
  static bool Down(int key){return (GetAsyncKeyState(key)&0x8000)!=0;}
+ internal static bool IsKeyDown(int key){return Down(key);}
  internal static bool ModifiersDown(){return Down(0x10)||Down(0x11)||Down(0x12)||Down(0x5B)||Down(0x5C);}
  static bool DiscordRunning(){
   int session;using(var self=Process.GetCurrentProcess())session=self.SessionId;

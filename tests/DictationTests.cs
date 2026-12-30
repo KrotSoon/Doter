@@ -36,6 +36,11 @@ class DictationTests {
   var f=new Fixture();await f.Toggle();
   Expect(f.starts==1&&f.session.Active&&f.lease.held==1,"explicit shortcut starts confirmed recorder with one owned key");
   await f.Toggle();await f.session.Check();Expect(f.stops==1&&!f.session.Active&&f.lease.disposed==1,"second press transcribes and releases on confirmed end");
+  f=new Fixture();Expect(await f.session.TrySettings()&&f.starts==0&&f.stops==0&&f.lease.held==0,"idle settings entry doesn't click or inject");
+  await f.Toggle();
+  Expect(!await f.session.TrySettings()&&f.session.Active&&f.stops==0&&f.lease.disposed==0,"settings deferred during active dictation; existing mute retained");
+  await f.Toggle();await f.session.Check();
+  Expect(await f.session.TrySettings()&&f.lease.disposed==1,"settings open once owned recording has finished");
   f=new Fixture();f.prefs.Discord=false;await f.Toggle();Expect(f.session.Active&&f.lease.held==0,"optional mute off does not touch Discord");
   f=new Fixture();f.lease.allowed=false;await f.Toggle();Expect(f.starts==0&&!f.session.Active&&f.lease.disposed==1,"mute failure refuses recording");
   f=new Fixture();f.eligible=false;await f.Toggle();Expect(f.starts==0&&f.lease.held==0,"wrong target cannot record or mute");
@@ -76,6 +81,45 @@ class DictationTests {
   result=DiscordHold.RunLease(new StringReader("HOLD\n"),new StringWriter(),(int)Keys.A,()=>true,k=>false,()=>false,send,20,1000);
   Expect(result!=0&&edges.Count==0,"helper rejects arbitrary keys");
  }
+ static void HotApply(){
+  var original=new DictationSettings{Enabled=true};var current=new HashSet<int>();int registerCalls=0,unregisterCalls=0;bool occupied=false;
+  using(var owner=new DictationHotkeys(original,(id,p)=>{registerCalls++;return !occupied&&current.Add(id);},
+   id=>{unregisterCalls++;return current.Remove(id);})){
+   Expect(owner.Start()&&current.Count==1,"one native registration on startup");int old=owner.CurrentId;
+   int oldPacked=(original.Key<<16)|original.Modifiers;Expect(owner.Accepts(old,oldPacked),"active global hotkey recognized");
+   var same=new DictationSettings{Enabled=true,Discord=true};
+   Expect(owner.Apply(same,p=>true)==DictationHotkeys.Result.Applied&&owner.CurrentId==old&&registerCalls==1&&unregisterCalls==0,"automute change applies without replacing hotkey");
+   var next=new DictationSettings{Enabled=true,Key=(int)Keys.Q};occupied=true;
+   Expect(owner.Apply(next,p=>{throw new Exception("save should not run");})==DictationHotkeys.Result.Conflict&&owner.CurrentId==old&&current.SetEquals(new[]{old}),"conflict keeps old global registration");
+   occupied=false;
+   Expect(owner.Apply(next,p=>false)==DictationHotkeys.Result.SaveFailed&&owner.CurrentId==old&&current.SetEquals(new[]{old}),"write failure releases only candidate");
+   bool both=false;
+   Expect(owner.Apply(next,p=>{both=current.Contains(old)&&current.Count==2;return true;})==DictationHotkeys.Result.Applied&&both&&owner.CurrentId!=old&&current.Count==1&&!current.Contains(old),"replacement reserved before retiring working binding");
+   int selected=owner.CurrentId;Expect(!owner.Accepts(old,oldPacked)&&!owner.Accepts(selected,oldPacked)&&owner.Accepts(selected,(next.Key<<16)|next.Modifiers),"queued obsolete hotkey rejected");
+   var disabled=new DictationSettings{Enabled=false};
+   Expect(owner.Apply(disabled,p=>false)==DictationHotkeys.Result.SaveFailed&&current.Contains(selected),"failed disable leaves working shortcut enabled");
+   Expect(owner.Apply(disabled,p=>true)==DictationHotkeys.Result.Applied&&owner.CurrentId==0&&current.Count==0,"saved disable releases registration immediately");
+   Expect(owner.Apply(next,p=>true)==DictationHotkeys.Result.Applied&&owner.CurrentId!=0&&current.Count==1,"reenable immediately registers new hotkey");
+  }
+  Expect(current.Count==0,"exit releases every owned hotkey");
+  bool blockRetire=false;current.Clear();
+  using(var owner=new DictationHotkeys(original,(id,p)=>current.Add(id),id=>!blockRetire&&current.Remove(id))){
+   Expect(owner.Start(),"registration for rollback failure fixture");int live=owner.CurrentId;
+   var proposed=new DictationSettings{Enabled=true,Key=(int)Keys.Q};
+   blockRetire=true;
+   Expect(owner.Apply(proposed,p=>false)==DictationHotkeys.Result.SaveFailedReleaseUnconfirmed&&owner.CurrentId==live&&current.Count==2,"failed candidate release preserves previous binding and warns");
+   int ignored=0;foreach(int id in current)if(id!=live)ignored=id;
+   Expect(!owner.Accepts(ignored,(proposed.Key<<16)|proposed.Modifiers),"unreleased candidate cannot trigger dictation");
+   blockRetire=false;
+  }
+  Expect(current.Count==0,"shutdown retries retiring reserved candidate");
+  Expect(DictationHotkeys.CheckGate(true,true,false,false,false)==DictationHotkeys.Gate.Foreground,"not yet foreground remains waiting");
+  Expect(DictationHotkeys.CheckGate(true,true,false,false,true)==DictationHotkeys.Gate.Ready,"later foreground acquisition permits dictation");
+  Expect(DictationHotkeys.CheckGate(false,true,false,false,true)==DictationHotkeys.Gate.Route,"wrong or loading route cannot record");
+  Expect(DictationHotkeys.CheckGate(true,false,false,false,true)==DictationHotkeys.Gate.Hidden,"hidden window cannot record");
+  Expect(DictationHotkeys.CheckGate(true,true,true,false,true)==DictationHotkeys.Gate.Keys,"held shortcut or modifier cannot record");
+  Expect(DictationHotkeys.CheckGate(true,true,false,true,true)==DictationHotkeys.Gate.Busy,"busy recorder cannot accept another start");
+ }
  static void Binding(){
   int key=(int)Keys.F13, pairs=0, releases=0;
   Func<int,uint> pair=k=>{pairs++;return 2;};
@@ -112,7 +156,7 @@ class DictationTests {
   File.WriteAllText(path,"{broken");s=DictationSettings.Load(path);Expect(!s.Enabled&&!s.Discord,"corrupt file falls back to disabled");
  }
  static int Main(string[] args){
-  try{Sessions().GetAwaiter().GetResult();Helpers();Binding();Settings(args[0]);Console.WriteLine(count+" native assertions passed");return 0;}
+  try{Sessions().GetAwaiter().GetResult();Helpers();Binding();HotApply();Settings(args[0]);Console.WriteLine(count+" native assertions passed");return 0;}
   catch(Exception e){Console.Error.WriteLine(e);return 1;}
  }
 }

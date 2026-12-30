@@ -40,9 +40,12 @@ internal static class PortableConfig {
  // Pure validation: no profile, account or filesystem access. Only a confirmed, loaded page may be selected.
  public static bool TrySelection(Uri uri,bool navigationReady,bool confirmed,out string id,out string canonical){id=null;canonical=null;string valid;if(!navigationReady||!confirmed||!TryTarget(uri,out valid))return false;id=valid;canonical="https://chatgpt.com/dots?id="+Uri.EscapeDataString(valid);return true;}
  public static bool SaveSelection(Uri uri,bool guard,bool usage){string id,canonical;if(!TrySelection(uri,true,true,out id,out canonical))return false;try{Directory.CreateDirectory(Data);var data=new Dictionary<string,object>{{"url",canonical},{"suppressDesktopNotifications",guard},{"showCodexUsageSameAccount",usage}};string temp=Config+"."+Guid.NewGuid().ToString("N")+".tmp";try{File.WriteAllText(temp,new JavaScriptSerializer().Serialize(data));if(File.Exists(Config))File.Replace(temp,Config,null);else File.Move(temp,Config);}finally{if(File.Exists(temp))File.Delete(temp);}Id=id;Url=canonical;Guard=guard;Usage=usage;return true;}catch{return false;}}
- public static bool Load(bool force,Action<IWin32Window> dictationSettings=null){
-  Directory.CreateDirectory(Data);bool valid=LoadWithoutUi();if(valid&&!force)return true;
-  using(var f=new Form{Text="Doter — Setup",Width=570,Height=dictationSettings!=null?440:390,StartPosition=FormStartPosition.CenterScreen,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
+ internal static bool RequiresRestart(string appliedId,bool appliedGuard,string selectedId,bool selectedGuard){
+  return !String.Equals(appliedId,selectedId,StringComparison.Ordinal)||appliedGuard!=selectedGuard;
+ }
+ public static bool Load(bool force,Action<IWin32Window> dictationSettings=null,Func<IWin32Window,string,bool,bool> authorizeChange=null,IWin32Window owner=null){
+  Directory.CreateDirectory(Data);bool valid=authorizeChange!=null?Id!=null:LoadWithoutUi();if(valid&&!force)return true;
+  using(var f=new Form{Text="Doter — Setup",Width=570,Height=dictationSettings!=null?494:390,StartPosition=owner==null?FormStartPosition.CenterScreen:FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
    var label=new Label{Left=16,Top=16,Width=520,Height=58,Text=Text("Paste the official link to your own Dot. Examples:\r\nhttps://chatgpt.com/dots?id=YOUR_ID or https://chatgpt.com/dots/YOUR_ID","Вставьте официальную ссылку на своего Дота. Примеры:\r\nhttps://chatgpt.com/dots?id=YOUR_ID или https://chatgpt.com/dots/YOUR_ID")};
    var input=new TextBox{Left=16,Top=78,Width=520,Text=valid?Url:""};
    var help=new Label{Left=16,Top=112,Width=520,Height=55,Text=Text("Doter uses a separate local browser profile. Sign in yourself when ChatGPT opens. No accounts or browser cookies are imported.","Doter использует отдельный локальный профиль браузера. Войдите сами, когда откроется ChatGPT. Аккаунты и данные браузера не импортируются.")};
@@ -51,9 +54,13 @@ internal static class PortableConfig {
    input.TextChanged+=(s,e)=>usage.Checked=false;
    var err=new Label{Left=16,Top=265,Width=520,Height=25,ForeColor=Color.Firebrick};
    var save=new Button{Left=348,Top=297,Width=92,Height=32,Text=Text("Continue","Продолжить")};var cancel=new Button{Left=444,Top=297,Width=92,Height=32,Text=Text("Cancel","Отмена"),DialogResult=DialogResult.Cancel};
-   save.Click+=(s,e)=>{Uri u;string id;if(!Uri.TryCreate(input.Text.Trim(),UriKind.Absolute,out u)||!TryTarget(u,out id)){err.Text=Text("Use a valid HTTPS chatgpt.com Dot link, with exactly one ID.","Введите корректную HTTPS-ссылку на Дота с одним идентификатором.");return;}if(!SaveSelection(u,guard.Checked,usage.Checked)){err.Text=Text("Could not save local preferences.","Не удалось сохранить локальные настройки.");return;}f.DialogResult=DialogResult.OK;};
+   save.Click+=(s,e)=>{Uri u;string id;if(!Uri.TryCreate(input.Text.Trim(),UriKind.Absolute,out u)||!TryTarget(u,out id)){err.Text=Text("Use a valid HTTPS chatgpt.com Dot link, with exactly one ID.","Введите корректную HTTPS-ссылку на Дота с одним идентификатором.");return;}if(authorizeChange!=null&&!authorizeChange(f,id,guard.Checked))return;if(!SaveSelection(u,guard.Checked,usage.Checked)){err.Text=Text("Could not save local preferences.","Не удалось сохранить локальные настройки.");return;}f.DialogResult=DialogResult.OK;};
    if(dictationSettings!=null){var dictation=new Button{Left=16,Top=263,Width=340,Height=32,Text=Text("Dictation shortcut and Discord…","Горячая клавиша диктовки и Discord…")};dictation.Click+=(s,e)=>dictationSettings(f);f.Controls.Add(dictation);err.Top+=42;save.Top+=42;cancel.Top+=42;}
-   f.Controls.AddRange(new Control[]{label,input,help,guard,usage,err,save,cancel});f.AcceptButton=save;f.CancelButton=cancel;return f.ShowDialog()==DialogResult.OK;
+   if(authorizeChange!=null){
+    var live=new Label{Left=16,Top=307,Width=520,Height=48,Text=Text("Dictation and usage changes apply immediately. Saving a different Dot or notification setting requires reopening Doter.","Диктовка и лимиты меняются сразу. Для смены Dot или режима уведомлений потребуется повторно открыть Doter.")};
+    f.Controls.Add(live);err.Top+=52;save.Top+=52;cancel.Top+=52;save.Text=Text("Apply","Применить");
+   }
+   f.Controls.AddRange(new Control[]{label,input,help,guard,usage,err,save,cancel});f.AcceptButton=save;f.CancelButton=cancel;return (owner==null?f.ShowDialog():f.ShowDialog(owner))==DialogResult.OK;
   }
  }
  public static string Script(string file){
@@ -68,6 +75,7 @@ internal static class PortableConfig {
   string[] no={"https://chatgpt.com.evil.example/dots?id="+test,"http://chatgpt.com/dots?id="+test,"https://chatgpt.com:444/dots?id="+test,"https://x@chatgpt.com/dots?id="+test,"https://chatgpt.com/dots?id="+test+"&id=other","https://chatgpt.com/dots/"+test+"?id=other","https://chatgpt.com/c/"+test,"https://chatgpt.com/dots/other","https://chatgpt.com/dots/"+test+"/child","https://chatgpt.com/dots?id=%27%3Balert(1)"};
   foreach(string x in yes)if(!TryTarget(new Uri(x),out id)||id!=test||!IsTarget(new Uri(x)))return 1;
   foreach(string x in no)if(IsTarget(new Uri(x)))return 2; string canonical;Uri route=new Uri(yes[0]);if(TrySelection(route,false,true,out id,out canonical)||TrySelection(route,true,false,out id,out canonical)||TrySelection(new Uri("https://chatgpt.com/dots"),true,true,out id,out canonical)||TrySelection(new Uri(no[0]),true,true,out id,out canonical))return 3;if(!TrySelection(new Uri(yes[1]),true,true,out id,out canonical)||id!=test||canonical!=yes[0])return 4;
+  if(RequiresRestart(test,false,test,false)||!RequiresRestart(test,false,"another",false)||!RequiresRestart(test,false,test,true))return 5;
   return 0;
  }
 }

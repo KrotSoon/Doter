@@ -1,8 +1,64 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Windows.Forms;
 using System.Drawing;
 using System.Web.Script.Serialization;
+
+// Reserve a replacement registration before retiring the old one. A blocked
+// shortcut or failed preference write must not interrupt the working binding.
+internal sealed class DictationHotkeys : IDisposable {
+ public enum Result { Applied, AppliedOldReleaseFailed, Conflict, SaveFailed, SaveFailedReleaseUnconfirmed, Invalid }
+ internal enum Gate { Ready, Route, Hidden, Keys, Busy, Foreground }
+ internal static Gate CheckGate(bool route,bool shown,bool held,bool busy,bool foreground){
+  if(!route)return Gate.Route;if(!shown)return Gate.Hidden;if(held)return Gate.Keys;
+  if(busy)return Gate.Busy;if(!foreground)return Gate.Foreground;return Gate.Ready;
+ }
+ readonly Func<int,DictationSettings,bool> register;
+ readonly Func<int,bool> unregister;
+ readonly HashSet<int> owned=new HashSet<int>();
+ int sequence=0x44D4;
+ internal int CurrentId{get;private set;}
+ internal DictationSettings Current{get;private set;}
+ internal DictationHotkeys(DictationSettings initial,Func<int,DictationSettings,bool> register,Func<int,bool> unregister){
+  Current=initial;this.register=register;this.unregister=unregister;
+ }
+ int Reserve(DictationSettings candidate){
+  // The documented application hotkey ID range is 0 through 0xBFFF.
+  for(int n=0;n<0x7B2C;n++){
+   int id=sequence++;if(sequence>0xBFFF)sequence=0x44D4;
+   if(owned.Contains(id))continue;
+   if(!register(id,candidate))return 0;
+   owned.Add(id);return id;
+  }
+  return 0;
+ }
+ bool Retire(int id){
+  if(id==0||!owned.Contains(id))return true;
+  if(!unregister(id))return false;
+  owned.Remove(id);return true;
+ }
+ internal bool Start(){if(CurrentId!=0||!Current.Enabled)return true;CurrentId=Reserve(Current);return CurrentId!=0;}
+ internal bool Accepts(int id,int packed){
+  return Current.Enabled&&CurrentId!=0&&id==CurrentId&&(packed&0x000F)==Current.Modifiers&&((packed>>16)&0xFFFF)==Current.Key;
+ }
+ internal Result Apply(DictationSettings next,Func<DictationSettings,bool> save){
+  if(next==null||!next.Valid())return Result.Invalid;
+  bool reuse=next.Enabled&&CurrentId!=0&&Current.Key==next.Key&&Current.Modifiers==next.Modifiers;
+  int before=CurrentId,candidate=reuse?before:next.Enabled?Reserve(next):0;
+  if(next.Enabled&&candidate==0)return Result.Conflict;
+  bool written=false;try{written=save(next);}catch{}
+  if(!written){
+   if(candidate!=before&&!Retire(candidate))return Result.SaveFailedReleaseUnconfirmed;
+   return Result.SaveFailed;
+  }
+  CurrentId=candidate;Current=next;
+  return before!=candidate&&!Retire(before)?Result.AppliedOldReleaseFailed:Result.Applied;
+ }
+ public void Dispose(){
+  CurrentId=0;foreach(int id in new List<int>(owned))Retire(id);
+ }
+}
 
 // A separate file keeps these preferences intact when the selected Dot changes or Doter updates.
 internal sealed class DictationSettings {

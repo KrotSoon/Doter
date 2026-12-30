@@ -99,6 +99,18 @@ internal sealed class DictationSession {
   }finally{if(ticket==epoch){Reset(!known);uncertainRecorder=!known;}}
   return known;
  }
+ // Preference editing never clicks the recorder, transcribes audio or starts
+ // a fresh lease. Let an in-flight recording finish using its existing policy.
+ internal async Task<bool> TrySettings(){
+  if(Active||Busy||startPending||hold!=null)return false;
+  if(!uncertainRecorder)return true;
+  int ticket=epoch;Busy=true;
+  try{
+   string observed=eligible()?await Read("probe"):"unavailable";
+   if(ticket!=epoch||observed!="idle")return false;
+   uncertainRecorder=false;return true;
+  }finally{if(ticket==epoch)Busy=false;}
+ }
  internal async Task<bool> BeforeHide(){
   if(uncertainRecorder){
    int before=epoch;string state=eligible()?await Read("probe"):"unavailable";if(before!=epoch)return false;

@@ -34,7 +34,7 @@ internal sealed class DotOnboarding : Form {
 partial class MainWindow : Form {
  static string Url { get { return PortableConfig.Url; } }
  const string NameKey="Local\\DoterPortableV1";
- readonly WebView2 view = new WebView2(); readonly Panel bar=new Panel(); readonly EventWaitHandle toggle; readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer(); bool pin=true,expanded=false,quit=false,auto=true,pending=false,ready=false; int hover=-1; Rectangle[] controls=new Rectangle[3]; ToolTip tooltip=new ToolTip(); ContextMenuStrip menu; ToolStripMenuItem autoItem; DateTime lastWatch=DateTime.MinValue; bool inspecting=false; int tickCount=0; DateTime lastTheme=DateTime.MinValue,lastUsageWidget=DateTime.MinValue,nextUsageRead=DateTime.MinValue,nextUsageHelper=DateTime.MinValue; bool usageSyncing=false; int usageHelperRunning=0; string usageWidgetStatus=""; DoterThemePalette palette=DoterThemePalette.Read(); string paletteJson=""; bool animating=false,rimPaintPending=false; Rectangle lockedRestoreBounds; DateTime restoreClampUntil=DateTime.MinValue; bool queuedToggle=false,queuedShow=false; long queuedTick,queuedInputId,nextAnimationInputId; AnimationPerf activeNativeCommand; static readonly object animationLogLock=new object();
+ readonly WebView2 view = new WebView2(); readonly Panel bar=new Panel(); readonly EventWaitHandle toggle; readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer(); bool pin=true,expanded=false,quit=false,auto=true,pending=false,ready=false; int hover=-1; Rectangle[] controls=new Rectangle[3]; ToolTip tooltip=new ToolTip(); ContextMenuStrip menu; ToolStripMenuItem autoItem; DateTime lastWatch=DateTime.MinValue; bool inspecting=false; int tickCount=0; DateTime lastTheme=DateTime.MinValue,lastUsageWidget=DateTime.MinValue,nextUsageRead=DateTime.MinValue,nextUsageHelper=DateTime.MinValue; bool usageSyncing=false; int usageHelperRunning=0,usageSettingsEpoch=0; string usageWidgetStatus=""; DoterThemePalette palette=DoterThemePalette.Read(); string paletteJson=""; bool animating=false,rimPaintPending=false; Rectangle lockedRestoreBounds; DateTime restoreClampUntil=DateTime.MinValue; bool queuedToggle=false,queuedShow=false; long queuedTick,queuedInputId,nextAnimationInputId; AnimationPerf activeNativeCommand; static readonly object animationLogLock=new object();
  RegisteredWaitHandle toggleWait,showWait; Rectangle normalBounds; ModernMenu popover; PetContext activityContext,voiceContext; bool voiceOpening=false; readonly bool prewarmMode; int resizeEdges=0; Point resizeStart; Rectangle resizeBounds; bool applyingBounds=false; Rectangle lastSavedBounds; DateTime lastBoundsChange=DateTime.MinValue; readonly EventWaitHandle showEvent=new EventWaitHandle(false,EventResetMode.AutoReset,NameKey+"Show"),voiceEvent=new EventWaitHandle(false,EventResetMode.AutoReset,NameKey+"Voice"),activityEvent=new EventWaitHandle(false,EventResetMode.AutoReset,NameKey+"Activity"); readonly EventWaitHandle exitEvent=new EventWaitHandle(false,EventResetMode.AutoReset,NameKey+"Exit");
  [StructLayout(LayoutKind.Sequential)] struct R{public int L,T,Rt,B;}
  [StructLayout(LayoutKind.Sequential)] struct MI{public int Size;public R Monitor,Work;public uint Flags;}
@@ -67,7 +67,8 @@ partial class MainWindow : Form {
   }));}catch(InvalidOperationException){rimPaintPending=false;}
  }
  protected override void WndProc(ref System.Windows.Forms.Message m){
-  if(m.Msg==0x0312 && m.WParam.ToInt32()==DictationMessageId){ToggleDictation();return;}
+  if(SettingsBusy&&m.Msg==0x0112&&(m.WParam.ToInt64()&0xfff0)==0xF020){m.Result=IntPtr.Zero;return;}
+  if(m.Msg==0x0312 && IsDictationHotkey(m.WParam.ToInt32(),m.LParam.ToInt32())){ToggleDictation();return;}
   if(m.Msg==0x0085||m.Msg==0x00AE||m.Msg==0x00AF){m.Result=IntPtr.Zero;ScheduleRimPaint();return;}
   if(m.Msg==0x0086){
    // -1 is the documented DefWindowProc WM_NCACTIVATE contract: update active state but do not repaint NC.
@@ -133,10 +134,11 @@ partial class MainWindow : Form {
   if(result.Updated.HasValue&&DateTimeOffset.UtcNow-result.Updated.Value<TimeSpan.FromSeconds(60))return;
   if(Interlocked.CompareExchange(ref usageHelperRunning,1,0)!=0)return;
   nextUsageHelper=DateTime.UtcNow.AddSeconds(120);
+  int generation=Volatile.Read(ref usageSettingsEpoch);
   ThreadPool.QueueUserWorkItem(_=>{
    int code=-1;
    try{
-    code=UsageRefresh.Run()?0:1;
+    if(PortableConfig.Usage&&generation==Volatile.Read(ref usageSettingsEpoch))code=UsageRefresh.Run()?0:1;
    }catch{}
    finally{
     Interlocked.Exchange(ref usageHelperRunning,0);AnimationLog("usage-refresh-status.log",DateTime.UtcNow.ToString("o")+" exit="+code+Environment.NewLine);
@@ -148,13 +150,28 @@ partial class MainWindow : Form {
   if(usageSyncing||!ready||lastUsageWidget==DateTime.MinValue||view.CoreWebView2==null||!IsUsageRoute(view.Source)||IsIconic(Handle)||!Visible)return;
   if(!force&&DateTime.UtcNow<nextUsageRead)return;
   nextUsageRead=DateTime.UtcNow.AddSeconds(10);usageSyncing=true;
+  int generation=Volatile.Read(ref usageSettingsEpoch);
   try{
    var result=await System.Threading.Tasks.Task.Run(()=>ReadUsage());
+   if(generation!=Volatile.Read(ref usageSettingsEpoch))return;
+   if(!PortableConfig.Usage)result=new UsageCopy();
    if(quit||IsDisposed||!ready||view.CoreWebView2==null||!IsUsageRoute(view.Source)||IsIconic(Handle)||!Visible)return;
    var status=await view.CoreWebView2.ExecuteScriptAsync("typeof window.__DoterApplyUsage==='function'?window.__DoterApplyUsage("+result.Json+"):{ready:false,reason:'script-not-ready'}");
-   WriteUsageWidgetStatus(status);RefreshUsageIfNeeded(result);
+   if(generation==Volatile.Read(ref usageSettingsEpoch)){WriteUsageWidgetStatus(status);RefreshUsageIfNeeded(result);}
   }catch{}
   finally{usageSyncing=false;}
+ }
+ void InvalidateUsagePreference(){
+  Interlocked.Increment(ref usageSettingsEpoch);
+  nextUsageRead=nextUsageHelper=DateTime.MinValue;
+ }
+ async void ApplyUsagePreference(){
+  // Drop numbers already visible in the selected Dot immediately when the
+  // option is turned off. Stale asynchronous reads cannot reapply those data.
+  if(!PortableConfig.Usage&&ready&&view.CoreWebView2!=null&&IsUsageRoute(view.Source)){
+   try{await view.CoreWebView2.ExecuteScriptAsync("typeof window.__DoterApplyUsage==='function'?window.__DoterApplyUsage(null):null");}catch{}
+  }
+  try{await SyncUsage(true);}catch{}
  }
  async System.Threading.Tasks.Task SyncPalette(){
   var next=DoterThemePalette.Read();var json=next.Json();bool changed=json!=paletteJson;
@@ -178,7 +195,7 @@ partial class MainWindow : Form {
  async System.Threading.Tasks.Task Inspect(){if(inspecting||view.CoreWebView2==null||view.Source==null)return;Uri uri;if(!Uri.TryCreate(view.Source.ToString(),UriKind.Absolute,out uri)){ready=false;return;}bool match=IsUsageRoute(uri);if(!match){ready=false;lastWatch=DateTime.MinValue;lastTheme=DateTime.MinValue;lastUsageWidget=DateTime.MinValue;nextUsageRead=DateTime.MinValue;return;}var watchFile=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"watch.js");var writeTime=File.Exists(watchFile)?File.GetLastWriteTimeUtc(watchFile):DateTime.MinValue;var themeFile=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"theme.js");var themeTime=File.Exists(themeFile)?File.GetLastWriteTimeUtc(themeFile):DateTime.MinValue;var usageFile=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"usage-widget.js");var usageTime=File.Exists(usageFile)?File.GetLastWriteTimeUtc(usageFile):DateTime.MinValue;if(ready&&writeTime==lastWatch&&themeTime==lastTheme&&usageTime==lastUsageWidget)return;inspecting=true;ready=true;try{await System.Threading.Tasks.Task.Delay(1600);if(!IsUsageRoute(view.Source)){ready=false;return;}if(File.Exists(watchFile)&&lastWatch!=writeTime){var wres=await view.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(watchFile));if(wres.Contains("\"armed\":true"))lastWatch=writeTime;else{ready=false;return;}}if(!IsUsageRoute(view.Source)){ready=false;return;}if(File.Exists(themeFile)&&lastTheme!=themeTime){await view.CoreWebView2.ExecuteScriptAsync(palette.Script());if(!IsUsageRoute(view.Source)){ready=false;return;}await view.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(themeFile));lastTheme=themeTime;}if(File.Exists(usageFile)&&usageTime!=lastUsageWidget&&IsUsageRoute(view.Source)){var uw=await view.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(usageFile));WriteUsageWidgetStatus(uw);lastUsageWidget=usageTime;nextUsageRead=DateTime.MinValue;await SyncUsage(true);}if(ready&&IsUsageRoute(view.Source))PrewarmActivity();}catch(Exception ex){File.WriteAllText(Path.Combine(PortableConfig.Data,"inspect-error.txt"),ex.GetType().Name);ready=false;}finally{inspecting=false;}}
  void Message(object sender,CoreWebView2WebMessageReceivedEventArgs e){Uri incoming;if(!ready||!Uri.TryCreate(e.Source,UriKind.Absolute,out incoming)||!IsUsageRoute(incoming))return;string msg;try{msg=e.TryGetWebMessageAsString();}catch{return;}if(msg=="doter:watch-ready"){File.WriteAllText(Path.Combine(PortableConfig.Data,"watch-ready.txt"),DateTime.Now.ToString("o"));return;}if(msg=="doter:running"){File.WriteAllText(Path.Combine(PortableConfig.Data,"pet-status.txt"),"running");return;}if(msg!="doter:incoming")return;File.WriteAllText(Path.Combine(PortableConfig.Data,"pet-status.txt"),"idle");bool fs=Fullscreen();File.AppendAllText(Path.Combine(PortableConfig.Data,"incoming-events.log"),DateTime.Now.ToString("o")+" fullscreen="+fs+" auto="+auto+Environment.NewLine);if(!auto)return;pending=true;if(!fs){pending=false;Pop();}}
  bool Fullscreen(){IntPtr h=GetForegroundWindow();if(h==IntPtr.Zero||h==Handle)return false;var s=new System.Text.StringBuilder(100);GetClassName(h,s,s.Capacity);if(s.ToString()=="Progman"||s.ToString()=="WorkerW"||s.ToString()=="Shell_TrayWnd")return false;var m=MonitorFromWindow(h,2);var i=new MI();i.Size=Marshal.SizeOf(typeof(MI));if(!GetMonitorInfo(m,ref i))return false;R r;if(DwmGetWindowAttribute(h,9,out r,Marshal.SizeOf(typeof(R)))!=0&&!GetWindowRect(h,out r))return false;return r.L<=i.Monitor.L+2&&r.T<=i.Monitor.T+2&&r.Rt>=i.Monitor.Rt-2&&r.B>=i.Monitor.B-2;}
- void Pop(){if(!Visible||IsIconic(Handle))OpenAnimated(false);else SetWindowPos(Handle,pin?new IntPtr(-1):IntPtr.Zero,0,0,0,0,0x0013);}
+ void Pop(){if(SettingsBusy)return;if(!Visible||IsIconic(Handle))OpenAnimated(false);else SetWindowPos(Handle,pin?new IntPtr(-1):IntPtr.Zero,0,0,0,0,0x0013);}
 
  async System.Threading.Tasks.Task OpenAction(string action){if(view.CoreWebView2==null||!ready)return;await System.Threading.Tasks.Task.Delay(300);if(!IsUsageRoute(view.Source))return;string file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,action+".js");if(File.Exists(file))try{await view.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(file));}catch{} }
 
@@ -353,9 +370,23 @@ partial class MainWindow : Form {
  protected override void OnFormClosed(FormClosedEventArgs e){wait.Stop();web.Dispose();base.OnFormClosed(e);}
  }
  void TogglePet(){try{using(var ev=EventWaitHandle.OpenExisting("Local\\DoterPortablePetV1Toggle")){ev.Set();return;}}catch(WaitHandleCannotBeOpenedException){}var pet=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Pet","DoterPet.exe");if(File.Exists(pet))Process.Start(pet);}
- void OpenMenu(){if(popover!=null&&!popover.IsDisposed){popover.Close();return;}popover=new ModernMenu(this);var pos=bar.PointToScreen(new Point(controls[0].Right,bar.Height));var area=Screen.FromPoint(pos).WorkingArea;popover.Location=new Point(Math.Max(area.Left,Math.Min(pos.X-popover.Width,area.Right-popover.Width)),Math.Min(pos.Y+3,area.Bottom-popover.Height));popover.Show(this);}
- async void OpenPortableSettings(){if(dictationSettingsVisible)return;timer.Stop();try{if(dictation!=null&&!await dictation.BeforeHide())return;ForgetDictation(false);dictationSettingsVisible=true;if(!PortableConfig.Load(true,EditDictation))return;quit=true;MessageBox.Show(this,PortableConfig.Text("Settings saved. Reopen Doter from its launcher to apply them.","Настройки сохранены. Откройте Doter снова через ярлык, чтобы применить изменения."),PortableConfig.Text("Settings","Настройки"),MessageBoxButtons.OK,MessageBoxIcon.Information);Close();}finally{dictationSettingsVisible=false;if(!quit&&!IsDisposed)timer.Start();}}
- class ModernMenu:Form{MainWindow owner;int hi=-1;readonly string[] names={PortableConfig.Text("Show new messages","Автопоказ сообщений"),PortableConfig.Text("Open Dot chat","Открыть чат Doter"),PortableConfig.Text("Desktop pet","Питомец на рабочем столе"),PortableConfig.Text("Settings","Настройки"),PortableConfig.Text("Exit application","Выйти из приложения")};readonly int[] ys={8,52,88,124,160};public ModernMenu(MainWindow o){owner=o;FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;Size=new Size(244,204);BackColor=o.palette.ElevatedColor;DoubleBuffered=true;TopMost=o.pin;using(var r=Pill(new Rectangle(0,0,Width,Height),12))Region=new Region(r);Deactivate+=(ss,aa)=>Close();KeyPreview=true;KeyDown+=(ss,aa)=>{if(aa.KeyCode==Keys.Escape)Close();};MouseMove+=(ss,aa)=>{hi=Hit(aa.Location);Invalidate();};MouseLeave+=(ss,aa)=>{hi=-1;Invalidate();};MouseUp+=(ss,aa)=>{int i=Hit(aa.Location);if(i<0)return;Close();switch(i){case 0:owner.auto=!owner.auto;owner.pending=false;break;case 1:if(owner.view.CoreWebView2!=null)owner.view.CoreWebView2.Navigate(Url);break;case 2:owner.TogglePet();break;case 3:owner.OpenPortableSettings();break;case 4:owner.quit=true;owner.Close();break;}};}
+ void OpenMenu(){if(SettingsBusy)return;if(popover!=null&&!popover.IsDisposed){popover.Close();return;}popover=new ModernMenu(this);var pos=bar.PointToScreen(new Point(controls[0].Right,bar.Height));var area=Screen.FromPoint(pos).WorkingArea;popover.Location=new Point(Math.Max(area.Left,Math.Min(pos.X-popover.Width,area.Right-popover.Width)),Math.Min(pos.Y+3,area.Bottom-popover.Height));popover.Show(this);}
+ async void OpenPortableSettings(){
+  if(!await EnterSettings())return;
+  string previousId=PortableConfig.Id;bool previousGuard=PortableConfig.Guard,previousUsage=PortableConfig.Usage;bool refreshUsage=false;
+  try{
+   if(!PortableConfig.Load(true,EditDictation,(dialog,selected,guard)=>{
+    if(!PortableConfig.RequiresRestart(previousId,previousGuard,selected,guard))return true;
+    return MessageBox.Show(dialog,PortableConfig.Text("Changing the selected Dot or notification control requires reopening Doter. Make sure your unsent draft is saved. Save this change and close Doter now?","Смена Dot или режима уведомлений требует повторно открыть Doter. Сохрани неотправленный черновик. Сохранить изменение и закрыть Doter сейчас?"),PortableConfig.Text("Restart required","Нужно повторно открыть Doter"),MessageBoxButtons.OKCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.OK;
+   },this))return;
+   if(PortableConfig.RequiresRestart(previousId,previousGuard,PortableConfig.Id,PortableConfig.Guard)){
+    quit=true;Close();return;
+   }
+   if(previousUsage!=PortableConfig.Usage){InvalidateUsagePreference();refreshUsage=true;}
+  }finally{LeaveSettings();}
+  if(refreshUsage)ApplyUsagePreference();
+ }
+ class ModernMenu:Form{MainWindow owner;int hi=-1;readonly string[] names={PortableConfig.Text("Show new messages","Автопоказ сообщений"),PortableConfig.Text("Open Dot chat","Открыть чат Doter"),PortableConfig.Text("Desktop pet","Питомец на рабочем столе"),PortableConfig.Text("Settings","Настройки"),PortableConfig.Text("Dictation and Discord","Диктовка и Discord"),PortableConfig.Text("Exit application","Выйти из приложения")};readonly int[] ys={8,52,88,124,160,196};public ModernMenu(MainWindow o){owner=o;FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;Size=new Size(244,240);BackColor=o.palette.ElevatedColor;DoubleBuffered=true;TopMost=o.pin;using(var r=Pill(new Rectangle(0,0,Width,Height),12))Region=new Region(r);Deactivate+=(ss,aa)=>Close();KeyPreview=true;KeyDown+=(ss,aa)=>{if(aa.KeyCode==Keys.Escape)Close();};MouseMove+=(ss,aa)=>{hi=Hit(aa.Location);Invalidate();};MouseLeave+=(ss,aa)=>{hi=-1;Invalidate();};MouseUp+=(ss,aa)=>{int i=Hit(aa.Location);if(i<0)return;Close();switch(i){case 0:owner.auto=!owner.auto;owner.pending=false;break;case 1:if(owner.view.CoreWebView2!=null)owner.view.CoreWebView2.Navigate(Url);break;case 2:owner.TogglePet();break;case 3:owner.OpenPortableSettings();break;case 4:owner.OpenDictationSettings();break;case 5:owner.quit=true;owner.Close();break;}};}
  int Hit(Point pt){for(int i=0;i<ys.Length;i++)if(new Rectangle(6,ys[i],Width-12,32).Contains(pt))return i;return -1;}
  protected override void OnPaint(PaintEventArgs e){var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;g.Clear(BackColor);using(var p=new Pen(Color.FromArgb(68,68,70)))using(var b=Pill(new Rectangle(0,0,Width-1,Height-1),12))g.DrawPath(p,b);using(var p=new Pen(Color.FromArgb(61,61,64)))g.DrawLine(p,14,46,Width-14,46);for(int i=0;i<names.Length;i++){var r=new Rectangle(6,ys[i],Width-12,32);if(i==hi)using(var b=new SolidBrush(Color.FromArgb(53,53,56)))using(var q=Pill(r,7))g.FillPath(b,q);using(var f=new Font("Segoe UI",10))using(var b=new SolidBrush(owner.palette.InkColor))g.DrawString(names[i],f,b,16,ys[i]+7);if(i==0){bool on=owner.auto;var tr=new Rectangle(Width-43,ys[i]+8,28,16);using(var b=new SolidBrush(on?owner.palette.AccentColor:owner.palette.ControlColor))using(var q=Pill(tr,8))g.FillPath(b,q);using(var b=new SolidBrush(owner.palette.Dark?Color.White:Color.FromArgb(25,25,25)))g.FillEllipse(b,on?tr.Right-13:tr.Left+3,tr.Top+3,10,10);}}}
  }
@@ -377,6 +408,7 @@ partial class MainWindow : Form {
  }
  void HandleAnimationInput(bool show,long stamp,long id){
   if(quit||IsDisposed){InputTrace(id,"ignored-shutdown",show,stamp,"");return;}
+  if(SettingsBusy){InputTrace(id,"ignored-settings",show,stamp,"");return;}
   InputTrace(id,"dispatch",show,stamp,"animating="+animating+" iconic="+IsIconic(Handle));
   if(animating){if(show)queuedShow=true;else queuedToggle=!queuedToggle;queuedTick=stamp;queuedInputId=id;InputTrace(id,"queued",show,stamp,"toggleParity="+queuedToggle+" pendingShow="+queuedShow);return;}
   if(show||IsIconic(Handle)||!Visible)OpenAnimated(true,stamp,id);else CloseAnimated(stamp,id);
@@ -434,7 +466,7 @@ partial class MainWindow : Form {
   return await WaitNativeState(open,250);
  }
  async void CloseAnimated(long stamp=0,long id=0){
-  if(animating||IsIconic(Handle)||quit)return;
+  if(animating||IsIconic(Handle)||quit||SettingsBusy)return;
   animating=true;if(dictation!=null&&!await dictation.BeforeHide()){animating=false;return;}var perf=new AnimationPerf("close",stamp,false,id);
   try{
    normalBounds=Bounds;restoreClampUntil=DateTime.MinValue;EnsureNativeFrameStyle();
@@ -443,7 +475,7 @@ partial class MainWindow : Form {
   }finally{if(!IsDisposed)perf.Report(Handle);FinishAnimation();}
  }
  async void OpenAnimated(bool activate,long stamp=0,long id=0){
-  if(animating||quit)return;
+  if(animating||quit||SettingsBusy)return;
   if(!IsIconic(Handle)&&IsWindowVisible(Handle)){if(activate)SetForegroundWindow(Handle);return;}
   if(!activate&&Fullscreen()){pending=true;return;}
   animating=true;var perf=new AnimationPerf("open",stamp,!activate,id);
