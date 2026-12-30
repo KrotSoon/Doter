@@ -7,7 +7,7 @@
   function evaluate(action, expires, expected) {
   try {
     if (typeof __doterExact !== 'function' || !__doterExact()) return 'offroute';
-    if (!['probe', 'start', 'stop', 'target','auto-snapshot'].includes(action)) return 'unavailable';
+    if (!['probe', 'start', 'stop', 'target','auto-snapshot','auto-baseline'].includes(action)) return 'unavailable';
 
     const labels = {
       start: ['Dictate', 'Dictate button', 'Start dictation', 'Диктовать', 'Начать диктовку', 'Кнопка диктовки'],
@@ -131,8 +131,12 @@
         if (!allowed(el)) continue;
         const bs = buttons(el), sentinels = bs.filter(sendSentinel);
         const roles = bs.map(b => controlRole(b,true));
-        if (!sentinels.length || !roles.some(Boolean)) continue;
-        if (sentinels.length !== 1 || fields.filter(f => el.contains(f) && visible(f)).length > 1) return 'ambiguous';
+        // Baseline is read-only: an empty composer may hide its Send button or
+        // display a voice control instead. Ordinary Start/Stop still use their
+        // original stricter recognition. Require one positive start control.
+        const baselineWithoutSend=action==='auto-baseline'&&sentinels.length===0&&roles.filter(r=>r==='start').length===1&&!roles.some(r=>r&&r!=='start');
+        if ((!sentinels.length&&!baselineWithoutSend) || !roles.some(Boolean)) continue;
+        if ((!baselineWithoutSend&&sentinels.length!==1) || fields.filter(f => el.contains(f) && visible(f)).length > 1) return 'ambiguous';
         // The text field can remain in DOM, hidden, while the dictation waveform is visible.
         if (!visible(field) && !roles.includes('finish') && !roles.includes('active')) continue;
         dotRoots.set(el,true);
@@ -225,7 +229,7 @@
     // Nested roots represent one composer; independent roots are ambiguous.
     const composers = allRoots.filter(el => !allRoots.some(other => other !== el && el.contains(other)));
     if (composers.length !== 1) return composers.length ? 'ambiguous' : 'unavailable';
-    if(action==='auto-snapshot'){
+    if(action==='auto-snapshot'||action==='auto-baseline'){
       const scope=composers[0];
       if(processingRoots.has(scope))return {scope,phase:'transcribing'};
       if(liveRoots.has(scope))return {scope,phase:liveRoots.get(scope).phase};
@@ -234,9 +238,23 @@
       const bs=buttons(scope), sends=bs.filter(sendSentinel);
       const starters=bs.filter(b=>controlRole(b,dotRoots.has(scope))==='start'&&enabled(b));
       if(editors.length!==1)return {scope,phase:'blocked',reason:'EDITOR_COUNT'};
-      if(sends.length!==1)return {scope,phase:'blocked',reason:'SEND_COUNT'};
       if(starters.length!==1)return {scope,phase:'blocked',reason:'START_COUNT'};
-      if(sends[0].tagName!=='BUTTON'||attr(sends[0],'data-testid')!=='send-button'||sends[0].hasAttribute('formaction'))return {scope,phase:'blocked',reason:'SEND_IDENTITY'};
+      // No click is authorized by the initial baseline. Only final readiness
+      // and commit require a unique native Send button.
+      if(action==='auto-baseline'){
+        if(sends.length>1)return {scope,phase:'blocked',reason:'SEND_COUNT'};
+      }else{
+        if(sends.length!==1)return {scope,phase:'blocked',reason:'SEND_COUNT'};
+        const send=sends[0],id=attr(send,'data-testid');
+        if(send.tagName!=='BUTTON')return {scope,phase:'blocked',reason:'SEND_TAG_NOT_BUTTON'};
+        if(send.hasAttribute('formaction')||send.hasAttribute('formtarget')||send.hasAttribute('formmethod'))return {scope,phase:'blocked',reason:'SEND_FORM_ACTION'};
+        if(id&&id!=='send-button')return {scope,phase:'blocked',reason:'SEND_TESTID_OTHER'};
+        // Dot may omit the ChatGPT test id. In that case require the exact
+        // localized Send aria-label as a positive independent identity.
+        if(!id&&!sendNames.includes(attr(send,'aria-label')))return {scope,phase:'blocked',reason:'SEND_ARIA_REQUIRED'};
+        if(metadataNames(send).some(value=>!sendNames.includes(value)&&!/^[^\p{L}\p{N}]+$/u.test(value))||/voice|live|call|generation|dictat|cancel|stop/i.test(attr(send,'id')))return {scope,phase:'blocked',reason:'SEND_METADATA_CONFLICT'};
+        if(!['button','submit'].includes(send.type))return {scope,phase:'blocked',reason:'SEND_IDENTITY'};
+      }
       const editor=editors[0];
       if(editor.querySelector('img,video,audio,[contenteditable="false"],[data-attachment-id]')||scope.querySelector('[data-testid*="attachment"],[data-testid*="upload"],[role="alert"]'))return {scope,phase:'blocked',reason:'ATTACHMENT_OR_ALERT'};
       const text=editor.tagName==='TEXTAREA'?editor.value:editor.textContent;
@@ -319,7 +337,7 @@
         s.send.click();return result('idle','SEND_DISPATCHED'); // synchronously dispatched, no retry
       }
       if(!Number.isFinite(deadline)||Date.now()>deadline||!safeAuto()||typeof arg!=='string'||!/^[a-f0-9]{32}$/.test(arg)){const why=Date.now()>deadline||!Number.isFinite(deadline)?'TTL':safetyReason()||'TOKEN_FORMAT';clearAuto(why);return result(action==='auto-stop'?evaluate('stop',deadline,null):probe(),why);}
-      const s=evaluate('auto-snapshot',0,null);
+      const s=evaluate(action==='auto-arm'?'auto-baseline':'auto-snapshot',0,null);
       if(action==='auto-arm'){
         clearAuto();
         if(!s||s.phase!=='idle')return result('unavailable',snapshotReason(s));

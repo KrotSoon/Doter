@@ -176,7 +176,7 @@ test('manual Dictate bridge accepts one actual idle click; all other controls st
       await evalJS('Object.defineProperty(document,"hasFocus",{configurable:true,value:()=>true});true');
       assert.equal(await invoke('auto-arm',secret,arg),'unavailable|DRAFT_NOT_EMPTY');
       await markup(composer('<textarea aria-label="Message"></textarea>'+mic+sendButton));
-      assert.equal(await invoke('auto-arm',secret,arg),'unavailable|SEND_IDENTITY');
+      assert.equal(await invoke('auto-arm',secret,arg),'armed|ARMED'); // no test id needed at initial baseline
       await markup(idle(''));await evalJS('Object.defineProperty(document,"hasFocus",{configurable:true,value:()=>false});true');
       assert.equal(await invoke('auto-arm',secret,arg),'idle|FOCUS');
       await evalJS('Object.defineProperty(document,"hasFocus",{configurable:true,value:()=>true});true');
@@ -184,6 +184,24 @@ test('manual Dictate bridge accepts one actual idle click; all other controls st
       await evalJS('window.dispatchEvent(new Event("blur"))');
       assert.equal(await invoke('auto-check',secret,arg),'idle|BLUR');
       assert.deepEqual(await clicks(),[]);
+    });
+    await t.test('blank initial composer may omit Send; final Send requires positive button identity',async()=>{
+      const key='4'.repeat(32),arm=()=>invoke('auto-arm',secret,key),stopAuto=()=>invoke('auto-stop',secret,key),poll=()=>invoke('auto-check',secret,key);
+      const swap=async html=>evalJS('document.querySelector("#fixture").innerHTML='+JSON.stringify(html)+';for(const b of document.querySelectorAll("#fixture button")) b.addEventListener("click", e=>testState.clicks.push([b.getAttribute("aria-label"),e.isTrusted]));true');
+      const recording=composer(cancel+stop+sendButton);
+      const processing=composer(button('Cancel transcription')+button('Finishing dictation','disabled')+button('Show live transcription','disabled')+sendButton);
+      const empty=composer('<textarea aria-label="Message"></textarea>'+mic);
+      const populated=control=>composer('<textarea aria-label="Message">new text</textarea>'+mic+control);
+      for(const control of [sendButton,button('Send','data-testid="send-button"')]){
+        await markup(empty);assert.equal(await arm(),'armed');await swap(recording);assert.equal(await stopAuto(),'stopped');
+        await swap(processing);assert.equal(await poll(),'transcribing');await swap(populated(control));assert.equal(await poll(),'auto-wait');
+        await new Promise(r=>setTimeout(r,550));assert.equal(await poll(),'auto-ready');
+        assert.equal(await invoke('auto-commit',secret,key),'idle');assert.deepEqual(await clicks(),[['Stop dictation',false],['Send',false]]);
+      }
+      for(const control of [button('Send','data-testid="other-send"'),'<div role="button" aria-label="Send">Send</div>',button('Send','formaction="/other"'),button('Send','title="Delete"'),button('Send','id="voice-action"'),'<button type="button" title="Send">Send</button>',sendButton+sendButton]){
+        await markup(empty);assert.equal(await arm(),'armed');await swap(recording);await stopAuto();await swap(processing);await poll();await swap(populated(control));await poll();
+        await invoke('auto-commit',secret,key);assert.equal((await clicks()).filter(c=>c[0]==='Send').length,0);
+      }
     });
     await t.test('duplicate trusted mic clicks share the pending gesture',async()=>{
       await markup(composer(mic));await click('Dictate');await click('Dictate');
