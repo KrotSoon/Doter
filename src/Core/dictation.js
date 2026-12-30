@@ -2,10 +2,12 @@
   'use strict';
   // This expression is injected by PortableConfig.Script into the selected Dot only.
   // Read control metadata, not draft/chat contents. No polling, media access or submit().
+  const entryAction = __DOTER_DICTATION_ACTION__;
+  const entryDeadline = __DOTER_DICTATION_EXPIRES__;
+  function evaluate(action, expires, expected) {
   try {
     if (typeof __doterExact !== 'function' || !__doterExact()) return 'offroute';
-    const action = __DOTER_DICTATION_ACTION__;
-    if (!['probe', 'start', 'stop'].includes(action)) return 'unavailable';
+    if (!['probe', 'start', 'stop', 'target'].includes(action)) return 'unavailable';
 
     const labels = {
       start: ['Dictate', 'Dictate button', 'Start dictation', 'Диктовать', 'Начать диктовку', 'Кнопка диктовки'],
@@ -244,17 +246,102 @@
       if (!starts.length && !active) return 'unavailable';
       if (dot && finishes.length && !controls.some(c=>c.role==='active')) return 'unavailable';
       if (action === 'probe') return active ? 'recording' : (enabled(starts[0].b) ? 'idle' : 'unavailable');
-      c = action === 'start' && !active ? starts[0] : action === 'stop' && active ? finishes[0] : null;
+      c = (action === 'start' || action === 'target') && !active ? starts[0] : action === 'stop' && active ? finishes[0] : null;
     }
     if (!c || !enabled(c.b) || !visible(c.b)) return 'unavailable';
     if (!__doterExact()) return 'offroute';
+    if (expected && c.b !== expected) return 'unavailable';
+    if (action === 'target') return document.visibilityState === 'visible' ? c.b : 'unavailable';
     // Native invocation can be queued while the renderer is busy. Expired actions and hidden
     // documents must not trigger delayed recording or finishing after the original request.
-    const expires = __DOTER_DICTATION_EXPIRES__;
     if (document.visibilityState !== 'visible' || !Number.isFinite(expires) || !(Date.now() <= expires)) return 'unavailable';
     c.b.click();
     return action === 'start' ? 'started' : 'stopped'; // Click ACK, not a confirmed transition.
   } catch (_) {
     return 'unavailable';
   }
+  }
+
+  // This bridge is installed at document creation, before page listeners. It only
+  // delays a genuine click on the ONE positively identified idle Dictate control.
+  // Never touch Stop, Cancel, Send, call, draft or audio; programmatic .click() from
+  // the existing adapter is untrusted and cannot recurse into this event path.
+  function install(secret, slot, initialEnabled, initialPolicyEpoch) {
+    if (window !== window.top || typeof __doterExact !== 'function') return 'offroute';
+    if (!__doterExact() && (location.protocol!=='https:' || location.hostname!=='chatgpt.com' ||
+        location.port || location.username || location.password)) return 'offroute';
+    if (typeof secret !== 'string' || !/^[a-f0-9]{64}$/.test(secret)) return 'unavailable';
+    // Independent unpredictable slot; never pass the secret to a preexisting page function.
+    if (typeof slot !== 'string' || !/^__doterManual_[a-f0-9]{32}$/.test(slot) || slot in window) return 'unavailable';
+    if (!window.chrome || !window.chrome.webview || typeof window.chrome.webview.postMessage !== 'function') return 'unavailable';
+    const post = window.chrome.webview.postMessage.bind(window.chrome.webview);
+    const random = crypto.getRandomValues.bind(crypto);
+    if (!Number.isSafeInteger(initialPolicyEpoch) || initialPolicyEpoch<0) return 'unavailable';
+    let enabled = initialEnabled === true, pending = null, policyEpoch=initialPolicyEpoch, installed=false;
+    const invalidate = () => {pending = null;};
+    function fresh(ticket) {
+      return !!pending && pending.ticket === ticket && pending.generation===policyEpoch && pending.href === location.href &&
+        Date.now() <= pending.until && __doterExact() && document.visibilityState === 'visible' &&
+        pending.button === evaluate('target',0,null);
+    }
+    function command(key, action, arg, deadline) {
+      if (key !== secret || !installed || typeof __doterExact !== 'function') return 'unavailable';
+      if (action === 'configure') {
+        if (!__doterExact() || !Number.isFinite(deadline) || Date.now()>deadline || !arg ||
+            typeof arg.enabled!=='boolean' || !Number.isSafeInteger(arg.generation) || arg.generation<policyEpoch)
+          return 'unavailable';
+        const nextEnabled=arg.enabled;
+        if (enabled!==nextEnabled || policyEpoch!==arg.generation) invalidate();
+        enabled=nextEnabled;policyEpoch=arg.generation;
+        return 'armed';
+      }
+      if (action === 'invalidate') { invalidate(); return 'cleared'; }
+      if (action === 'deny') {
+        if (!pending || pending.ticket!==arg) return 'unavailable';
+        invalidate();return 'cleared';
+      }
+      if (!enabled || typeof arg !== 'string' || !fresh(arg)) return 'unavailable';
+      if (action === 'claim' && !pending.claimed && Number.isFinite(deadline) && Date.now()<=deadline) {
+        pending.claimed = true; return 'claimed';
+      }
+      if (action !== 'resume' || !pending.claimed) return 'unavailable';
+      const target = pending.button, expires = Math.min(pending.until,deadline);
+      invalidate(); // Single-use even when the subsequent click fails.
+      return evaluate('start',expires,target);
+    }
+    Object.defineProperty(window,slot,{value:command,configurable:false,writable:false,enumerable:false});
+    // Route changes invalidate a pending gesture even if SPA navigation returns to
+    // the same selected Dot; the native bridge independently binds to its route epoch.
+    window.addEventListener('pagehide',invalidate,true);
+    window.addEventListener('blur',event=>{if(event.target===window)invalidate();},true);
+    document.addEventListener('visibilitychange',invalidate,true);
+    window.addEventListener('popstate',invalidate,true);
+    window.addEventListener('hashchange',invalidate,true);
+    if (window.navigation) window.navigation.addEventListener('navigate',invalidate);
+    window.addEventListener('click',event=>{
+      if (!enabled || event.isTrusted !== true || !__doterExact()) return;
+      if (!event.cancelable || event.defaultPrevented || event.button!==0) { invalidate(); return; }
+      const target = evaluate('target',0,null);
+      if (!(target instanceof Element) || !event.composedPath().includes(target)) {
+        // If another user gesture occurs while a start is pending, let it pass
+        // normally; don't replay an older microphone click after it.
+        invalidate(); return;
+      }
+      // Only capture the exact safe idle button, and block duplicate clicks until
+      // this pending native start is consumed or expires.
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (pending && fresh(pending.ticket)) return;
+      try {
+        const bytes=random(new Uint8Array(16));
+        const ticket=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+        pending={ticket,generation:policyEpoch,href:location.href,button:target,until:Date.now()+6000,claimed:false};
+        post('doter:dictation:start:'+secret+':'+policyEpoch+':'+ticket);
+      } catch (_) { invalidate(); }
+    },true);
+    installed=true;
+    return 'armed';
+  }
+  if (entryAction === 'install') return install(__DOTER_DICTATION_SECRET__,__DOTER_DICTATION_SLOT__,__DOTER_DICTATION_ENABLED__,__DOTER_DICTATION_POLICY_EPOCH__);
+  return evaluate(entryAction,entryDeadline,null);
 })()

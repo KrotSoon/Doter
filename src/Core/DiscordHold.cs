@@ -119,6 +119,31 @@ internal sealed class DiscordHold : IDictationHold {
   for(int i=0;i<5;i++){if(send(key,true))return BindResult.PartialReleased;Thread.Sleep(10);}
   return BindResult.ReleaseUnconfirmed;
  }
+ // Explicit offline setup uses the installed Discord menu's normal Exit
+ // accelerator, never an undocumented process/service command. Only the exact
+ // foreground target is eligible. A partial input acceptance is never retried.
+ internal static BindResult QuitVerifiedDiscord(Func<bool> foreground){
+  return RunQuitShortcut(foreground,Down,ModifiersDown,
+   ()=>SendInput(4,new[]{KeyInput(0x12,false),KeyInput(0x73,false),KeyInput(0x73,true),KeyInput(0x12,true)},Marshal.SizeOf(typeof(INPUT))),
+   key=>SendInput(1,new[]{KeyInput(key,true)},Marshal.SizeOf(typeof(INPUT)))==1);
+ }
+ internal static BindResult RunQuitShortcut(Func<bool> foreground,Func<int,bool> held,Func<bool> modifiers,Func<uint> sequence,Func<int,bool> release){
+  if(!foreground())return BindResult.WrongApp;
+  if(modifiers()||held(0x73))return BindResult.KeysHeld;
+  if(!foreground())return BindResult.WrongApp;
+  if(modifiers()||held(0x73))return BindResult.KeysHeld;
+  uint accepted;try{accepted=sequence();}catch{return BindResult.ReleaseUnconfirmed;}
+  if(accepted==4)return BindResult.Sent;
+  if(accepted==0)return BindResult.Failed;
+  if(accepted>4)return BindResult.ReleaseUnconfirmed;
+  bool f4=accepted!=2,alt=false;
+  for(int i=0;i<5&&(!f4||!alt);i++){
+   if(!f4)try{f4=release(0x73);}catch{}
+   if(!alt)try{alt=release(0x12);}catch{}
+   if(!f4||!alt)Thread.Sleep(10);
+  }
+  return f4&&alt?BindResult.PartialReleased:BindResult.ReleaseUnconfirmed;
+ }
  static bool Down(int key){return (GetAsyncKeyState(key)&0x8000)!=0;}
  internal static bool IsKeyDown(int key){return Down(key);}
  internal static bool ModifiersDown(){return Down(0x10)||Down(0x11)||Down(0x12)||Down(0x5B)||Down(0x5C);}

@@ -44,24 +44,147 @@ partial class MainWindow {
   dictationMonitor.Tick+=async(s,e)=>{if(dictation!=null)await dictation.Check();};
   dictationMonitor.Start();
   Shown+=(s,e)=>{if(!dictationHotkeys.Start())TellDictation(PortableConfig.Text("Dictation shortcut is unavailable. Choose another in Settings.","Сочетание для диктовки занято. Выбери другое в настройках."));};
-  VisibleChanged+=(s,e)=>{if(!Visible)ForgetDictation(true);else if(pendingNotice!=null)TellDictation(pendingNotice);};
-  Resize+=(s,e)=>{if(IsHandleCreated&&IsIconic(Handle))ForgetDictation(true);};
+  VisibleChanged+=async(s,e)=>{if(!Visible)ForgetDictation(true);else{if(pendingNotice!=null)TellDictation(pendingNotice);await EnsureManualBridge();}};
+  Resize+=async(s,e)=>{bool iconic=IsHandleCreated&&IsIconic(Handle);if(iconic&&!manualMinimized){manualMinimized=true;ForgetDictation(true);}else if(!iconic&&manualMinimized){manualMinimized=false;await EnsureManualBridge();}};
  }
- void AttachDictationEvents(){
+ readonly string manualSecret=Guid.NewGuid().ToString("N")+Guid.NewGuid().ToString("N");
+ readonly string manualSlot="__doterManual_"+Guid.NewGuid().ToString("N");
+ string manualDocScriptId,manualTicket,manualRoute;
+ bool? manualDocEnabled;
+ bool manualMinimized;
+ int manualEpoch,manualPolicyEpoch;
+ // Document-created capture listener is registered before the first navigation,
+ // not by polling the visible UI. Only the exact selected page can arm a start.
+ async Task AttachDictationEvents(){
   view.CoreWebView2.NavigationStarting+=(s,e)=>{dictationScript=null;ForgetDictation(true);};
-  view.CoreWebView2.SourceChanged+=(s,e)=>{if(!PortableConfig.IsTarget(view.Source))ForgetDictation(true);};
+  view.CoreWebView2.SourceChanged+=async(s,e)=>{
+   if(!PortableConfig.IsTarget(view.Source)||(manualRoute!=null&&CurrentManualRoute()!=manualRoute))ForgetDictation(true);
+   if(!e.IsNewDocument&&PortableConfig.IsTarget(view.Source)){manualPolicyEpoch++;await EnsureManualBridge();}
+  };
   view.CoreWebView2.ProcessFailed+=(s,e)=>ForgetDictation(true);
+  view.CoreWebView2.NavigationCompleted+=async(s,e)=>{if(e.IsSuccess)await EnsureManualBridge();};
+  view.CoreWebView2.WebMessageReceived+=ManualDictationMessage;
+  await RegisterManualBridge();
+ }
+ string CurrentManualRoute(){try{return view.Source==null?null:view.Source.AbsoluteUri;}catch{return null;}}
+ string ManualInstallScript(){
+  return PortableConfig.Script(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"dictation.js"))
+   .Replace("__DOTER_DICTATION_ACTION__","'install'").Replace("__DOTER_DICTATION_EXPIRES__","0")
+   .Replace("__DOTER_DICTATION_SECRET__",new JavaScriptSerializer().Serialize(manualSecret))
+   .Replace("__DOTER_DICTATION_SLOT__",new JavaScriptSerializer().Serialize(manualSlot))
+   .Replace("__DOTER_DICTATION_ENABLED__",dictationPrefs.Discord?"true":"false")
+   .Replace("__DOTER_DICTATION_POLICY_EPOCH__",manualPolicyEpoch.ToString(System.Globalization.CultureInfo.InvariantCulture));
+ }
+ async Task RegisterManualBridge(){
+  if(quit||IsDisposed||view.CoreWebView2==null||manualDocEnabled==dictationPrefs.Discord)return;
+  bool enabled=dictatedMuteEnabled();
+  try{
+   var core=view.CoreWebView2;
+   string old=manualDocScriptId;
+   var task=core.AddScriptToExecuteOnDocumentCreatedAsync(ManualInstallScript());
+   if(await Task.WhenAny(task,Task.Delay(2000))!=task){RetireLateManualScript(core,task);TraceDictation("Manual Dictate bridge: early listener timed out");return;}
+   var result=await task;
+   if(quit||IsDisposed){try{core.RemoveScriptToExecuteOnDocumentCreated(result);}catch{}return;}
+   manualDocScriptId=result;manualDocEnabled=enabled;
+   if(!String.IsNullOrEmpty(old))core.RemoveScriptToExecuteOnDocumentCreated(old);
+  }catch{TraceDictation("Manual Dictate bridge: early listener registration failed");}
+ }
+ async void RetireLateManualScript(Microsoft.Web.WebView2.Core.CoreWebView2 core,Task<string> task){try{var id=await task;core.RemoveScriptToExecuteOnDocumentCreated(id);}catch{}}
+ bool dictatedMuteEnabled(){return dictationPrefs!=null&&dictationPrefs.Discord;}
+ async Task EnsureManualBridge(){
+  if(quit||IsDisposed||Disposing||view.CoreWebView2==null||!PortableConfig.IsTarget(view.Source))return;
+  string route=CurrentManualRoute();
+  bool enabled=dictatedMuteEnabled();
+  var policy=new System.Collections.Generic.Dictionary<string,object>{{"enabled",enabled},{"generation",manualPolicyEpoch}};
+  string status=await ExecuteManualBridge("configure",policy,ManualDeadline());
+  // Do not hand a key to an arbitrary fallback script loaded into a live page.
+  // Missing document-created listener is explicit: the original button remains
+  // unmanaged; the global shortcut is the safe alternative.
+  if(route==CurrentManualRoute()&&(status!="armed"||manualDocEnabled!=enabled)){
+   TraceDictation("Manual Dictate bridge: policy unavailable");
+   if(enabled)TellDictation(PortableConfig.Text("Manual Dictate protection is not confirmed. Use the shortcut or reopen Doter.","Защита ручной диктовки не подтверждена. Используй хоткей или переоткрой Doter."));
+   else if((status!="armed"&&(manualDocEnabled==true||manualPolicyEpoch>0))||manualDocEnabled==true)TellDictation(PortableConfig.Text("Manual auto-mute disable was not confirmed in this page. Reopen Doter.","Отключение авто-приглушения на этой странице не подтверждено. Переоткрой Doter."));
+  }
+ }
+ static long ManualDeadline(){return (long)(DateTime.UtcNow-new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)).TotalMilliseconds+650;}
+ async Task<string> ExecuteManualBridge(string action,object argument,long deadline){
+  if(quit||IsDisposed||view.CoreWebView2==null||!PortableConfig.IsTarget(view.Source))return "offroute";
+  var serializer=new JavaScriptSerializer();
+  string js="(()=>{try{const f=window["+serializer.Serialize(manualSlot)+"];return typeof f==='function'?f("+
+   serializer.Serialize(manualSecret)+","+serializer.Serialize(action)+","+serializer.Serialize(argument)+","+
+   deadline.ToString(System.Globalization.CultureInfo.InvariantCulture)+"):'unavailable';}catch(_){return 'unavailable';}})()";
+  try{
+   var op=view.CoreWebView2.ExecuteScriptAsync(js);
+   if(await Task.WhenAny(op,Task.Delay(900))!=op)return "timeout";
+   return serializer.Deserialize<string>(await op);
+  }catch{return "unavailable";}
+ }
+ async Task<string> ManualCall(string action,string request,long deadline){
+  if(view.CoreWebView2==null||manualTicket!=request||manualEpoch!=dictationEpoch||manualRoute!=CurrentManualRoute()||!CanDictate())return "offroute";
+  string result=await ExecuteManualBridge(action,request,deadline);
+  if(manualEpoch!=dictationEpoch||manualRoute!=CurrentManualRoute()||!CanDictate())return "offroute";
+  return result;
+ }
+ async Task RejectManualClick(string request,string route,bool notify){
+  if(route!=CurrentManualRoute()||!PortableConfig.IsTarget(view.Source))return;
+  string result=await ExecuteManualBridge("deny",request,0);
+  if(result=="cleared"&&notify&&route==CurrentManualRoute()){
+   if(dictatedMuteEnabled())TellDictation(PortableConfig.Text("Dictation did not start. Release held keys or wait for the other action, then click again.","Диктовка не запустилась. Отпусти клавиши или дождись текущего действия и нажми снова."));
+   else TellDictation(PortableConfig.Text("The old manual auto-mute policy is still active on this page. Reopen Doter.","На странице ещё действует старое авто-приглушение. Переоткрой Doter."));
+  }
+ }
+ async void RejectManualTail(string request,string route){try{await RejectManualClick(request,route,false);}catch{}}
+ bool ManualGate(){
+  return dictatedMuteEnabled()&&CanDictate()&&!SettingsBusy&&Enabled&&!animating&&HasMainForeground()&&
+   !DiscordHold.ModifiersDown()&&!DiscordHold.IsKeyDown(dictationPrefs.MuteKey)&&dictation!=null&&!dictation.Active&&!dictation.Busy;
+ }
+ async void ManualDictationMessage(object sender,Microsoft.Web.WebView2.Core.CoreWebView2WebMessageReceivedEventArgs e){
+  try{await HandleManualDictationMessage(e);}catch{if(!quit&&!IsDisposed)TraceDictation("Manual Dictate bridge: message rejected");}
+ }
+ async Task HandleManualDictationMessage(Microsoft.Web.WebView2.Core.CoreWebView2WebMessageReceivedEventArgs e){
+  Uri source;
+  if(!Uri.TryCreate(e.Source,UriKind.Absolute,out source)||!PortableConfig.IsTarget(source)||source.AbsoluteUri!=CurrentManualRoute())return;
+  string msg;try{msg=e.TryGetWebMessageAsString();}catch{return;}
+  string prefix="doter:dictation:start:"+manualSecret+":";
+  if(msg==null||!msg.StartsWith(prefix,StringComparison.Ordinal)||msg.Length>prefix.Length+43)return;
+  string[] parts=msg.Substring(prefix.Length).Split(':');int generation;
+  if(parts.Length!=2||!System.Text.RegularExpressions.Regex.IsMatch(parts[0],"^[0-9]{1,10}$")||!int.TryParse(parts[0],out generation)||
+   !System.Text.RegularExpressions.Regex.IsMatch(parts[1],"^[a-f0-9]{32}$"))return;
+  string request=parts[1],origin=CurrentManualRoute();
+  if(generation!=manualPolicyEpoch){await RejectManualClick(request,origin,true);if(Visible&&!SettingsBusy)await EnsureManualBridge();return;}
+  if(dictationPress||!ManualGate()){await RejectManualClick(request,origin,true);return;}
+  dictationPress=true;manualTicket=request;manualRoute=origin;manualEpoch=dictationEpoch;
+  try{
+   // Positive same-document proof, not a WebMessage alone, is required before
+   // acquiring the Discord lease. The bridge only accepts once per trusted gesture.
+   if(await ManualCall("claim",request,ManualDeadline())!="claimed"||manualEpoch!=dictationEpoch||generation!=manualPolicyEpoch||!ManualGate()){
+    await RejectManualClick(request,origin,true);return;
+   }
+   TraceDictation("Manual Dictate: trusted click claimed");
+   await dictation.StartManual(dictationPrefs);
+   await RejectManualClick(request,origin,false);
+  }catch{ForgetDictation(true);TellDictation(PortableConfig.Text("Could not operate the dictation microphone.","Не удалось управлять микрофоном диктовки."));RejectManualTail(request,origin);}
+  finally{manualTicket=manualRoute=null;dictationPress=false;}
  }
  bool CanDictate(){
   return !quit&&!IsDisposed&&!Disposing&&!dictationSettingsVisible&&Visible&&IsHandleCreated&&!IsIconic(Handle)&&view.CoreWebView2!=null&&PortableConfig.IsTarget(view.Source);
  }
  async Task<string> ReadDictation(string action){
-  if(!CanDictate()||(action=="start"&&(!HasMainForeground()||ShortcutHeld()))||(action!="probe"&&action!="start"&&action!="stop")){
+  bool manualStart=action=="manual-start",starting=action=="start"||manualStart;
+  // Manual entry is independent of the dormant global shortcut. Once acquired,
+  // the helper's own reserved mute key is intentionally held.
+  if(!CanDictate()||(starting&&(!HasMainForeground()||(manualStart?DiscordHold.ModifiersDown():ShortcutHeld())))||(action!="probe"&&!starting&&action!="stop")){
    if(action=="start"||action=="stop")TraceDictation("Adapter: "+action+" blocked at native gate");return "offroute";
   }
   if(action!="probe")TraceDictation("Adapter: "+action+" click requested");
   if(dictationScript==null)dictationScript=PortableConfig.Script(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"dictation.js"));
   long deadline=(long)(DateTime.UtcNow-new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)).TotalMilliseconds+650;
+  if(action=="manual-start"){
+   if(manualTicket==null||!dictatedMuteEnabled())return "unavailable";
+   string manualStatus=await ManualCall("resume",manualTicket,deadline);
+   TraceDictation("Adapter: manual-start = "+manualStatus);
+   return manualStatus=="started"||manualStatus=="timeout"?manualStatus:"unavailable";
+  }
   string js=dictationScript.Replace("__DOTER_DICTATION_ACTION__","'"+action+"'").Replace("__DOTER_DICTATION_EXPIRES__",deadline.ToString(System.Globalization.CultureInfo.InvariantCulture));
   string answer=await view.CoreWebView2.ExecuteScriptAsync(js);
   string status=new JavaScriptSerializer().Deserialize<string>(answer);
@@ -74,7 +197,7 @@ partial class MainWindow {
   if(quit||IsDisposed||Disposing||!IsHandleCreated||!Visible||IsIconic(Handle))return;
   pendingNotice=null;tooltip.Show(text,bar,8,Math.Max(20,bar.Height),6500);
  }
- void ForgetDictation(bool warn){dictationEpoch++;if(dictation!=null)dictation.Reset(warn);}
+ void ForgetDictation(bool warn){dictationEpoch++;manualPolicyEpoch++;if(dictation!=null)dictation.Reset(warn);}
  bool IsDictationHotkey(int id,int packed){
   return dictationHotkeys!=null&&dictationHotkeys.Accepts(id,packed);
  }
@@ -84,6 +207,7 @@ partial class MainWindow {
   if(applied==DictationHotkeys.Result.Conflict)return PortableConfig.Text("Shortcut already in use; the previous shortcut is unchanged.","Это сочетание занято, прежнее сочетание не изменено.");
   if(applied==DictationHotkeys.Result.SaveFailedReleaseUnconfirmed)return PortableConfig.Text("Settings were not saved. Previous shortcut is unchanged; the proposed shortcut may remain reserved until Doter is reopened.","Настройки не сохранены. Старое сочетание не изменено; новое может остаться занятым до повторного открытия Doter.");
   if(applied==DictationHotkeys.Result.SaveFailed||applied==DictationHotkeys.Result.Invalid)return PortableConfig.Text("Could not save settings; the previous shortcut is unchanged.","Не удалось сохранить настройки, прежнее сочетание не изменено.");
+  if(dictationPrefs.Discord!=next.Discord)manualPolicyEpoch++;
   dictationPrefs=next;
   if(applied==DictationHotkeys.Result.AppliedOldReleaseFailed)TellDictation(PortableConfig.Text("New shortcut applied. The old one may remain reserved until Doter is reopened.","Новое сочетание применено. Старое может остаться занятым до повторного открытия Doter."));
   return null;
@@ -100,13 +224,22 @@ partial class MainWindow {
     TellDictation(PortableConfig.Text("Finish dictation before opening settings.","Заверши диктовку, прежде чем открывать настройки."));return false;
    }
    if(IsDisposed||quit)return false;
-   dictationEpoch++;dictationSettingsVisible=true;timer.Stop();return true;
+   dictationEpoch++;manualPolicyEpoch++;dictationSettingsVisible=true;timer.Stop();return true;
   }finally{dictationSettingsOpening=false;}
  }
- void LeaveSettings(){
-  dictationSettingsVisible=false;
-  dictationHotkeyResumeAt=dictationClock.ElapsedMilliseconds+250;
-  if(!quit&&!IsDisposed)timer.Start();
+ async void LeaveSettings(){
+  // The dialog has closed, so keep interaction disabled until the policy is
+  // synchronized. Never allow a newly enabled manual mic to pass unprotected
+  // during the asynchronous preference transition.
+  bool wasEnabled=view.Enabled;
+  if(!IsDisposed)view.Enabled=false;
+  try{await RegisterManualBridge();await EnsureManualBridge();}
+  catch{TraceDictation("Manual Dictate bridge: settings refresh failed");}
+  finally{
+   if(!IsDisposed)view.Enabled=wasEnabled;
+   dictationSettingsVisible=false;dictationHotkeyResumeAt=dictationClock.ElapsedMilliseconds+250;
+   if(!quit&&!IsDisposed)timer.Start();
+  }
  }
  async void OpenDictationSettings(){
   if(!await EnterSettings())return;

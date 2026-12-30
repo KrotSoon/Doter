@@ -16,45 +16,61 @@ This is an early Windows release. The native binaries, installer extraction/upda
 
 ## Dictate into the selected Dot (Windows)
 
-In the chat window, open **… → Settings → Dictation shortcut and Discord**. Enable the
-global shortcut and save (default suggestion: **Ctrl+Alt+D**). The shortcut works while
-Doter is running, including when minimized. In Logi Options+, assign the same keystroke
-to your thumb button. Press once to open the selected Dot and use its **Dictate**
-microphone; press again to transcribe. Review or edit the draft and send it yourself.
-This does not start a live voice call and does not use Windows dictation. If the
-microphone is unavailable, the page layout is unrecognized, or another application
-owns the shortcut, Doter won't guess which button to press. Use the normal microphone
-permission prompt in Doter if required. Grant and test microphone access manually once before relying on Discord auto-mute; a first-time permission dialog can outlast the short start confirmation window.
+In the chat window, open **⋯ → Dictation and Discord**. Enable the
+global shortcut if you want one (default suggestion: **Ctrl+Alt+D**).
+Click the shortcut button to change it. Settings are saved immediately,
+without reopening Doter or losing the unsent draft. The global shortcut works
+while Doter is running, including when minimized. In Logi Options+,
+assign the same keystroke to your thumb button.
 
-**Optional Discord mute** is off by default. In Discord Desktop, select **Voice Activity**
-and configure [Push to Mute](https://support.discord.com/hc/en-us/articles/217083547-How-do-I-add-different-Keybinds)
-(not Toggle Mute). In Doter open **Dictation and Discord**, then choose **Set up Discord automatically**.
-The experimental Windows accessibility wizard opens the visible Discord settings, checks the
-existing bindings, selects an unused function key and sends it immediately when the recording
-control is ready. It checks the resulting action and key; unrecognized or ambiguous layouts
-stop with a clear fallback rather than changing unrelated bindings. Live compatibility with
-all Discord versions is not yet verified. The wizard never accesses account tokens.
-For manual setup, use the Advanced option with the countdown:
-After confirming, switch to Discord within 10 seconds and click Record Keybind for
-Push to Mute. Doter sends one press of the selected key only to a supported foreground
-Discord Desktop installation. It will not press the key if a modifier is held, the key
-is already down, the countdown is cancelled, or Discord is not foreground. Check the
-recorded key in Discord before saving Doter's settings; the default is F13, with F13-F24
-available under Advanced. You do not need a physical F13 key or a keyboard remap.
-Close Discord keybind settings before testing. Reserve that
-key for this purpose; don't physically hold it during dictation. Doter holds it only for
-dictation started by its own shortcut. The temporary hold expires if the host stops
-responding or exits; it does not change Discord settings or deliberately unmute anyone.
-Windows accepting a key event is not confirmation from Discord: test the binding first.
-Discord in a browser and Discord Push to Talk mode are not supported.
+Press once to open the selected Dot and use its **Dictate** microphone;
+press again to transcribe. Review or edit the draft and send it yourself.
+This does not start a live voice call and does not use Windows dictation.
+If the microphone is unavailable, the page layout is unrecognized, or
+another application owns the shortcut, Doter won't guess which button
+to press. Grant and test microphone access manually once before relying
+on Discord auto-mute; a first-time permission dialog can outlast the
+short start confirmation window.
 
-Dictation and Discord settings apply as soon as you press Save, with the current
-Doter chat and unsent draft unchanged. Open them directly using the three-dot
-menu → Dictation and Discord; the general Settings dialog is also supported.
-Changing the Codex usage option applies immediately (disabling it clears displayed
-usage numbers and stops scheduling new reads; an already-started refresh may finish).
-Changing the selected Dot or notification-control mode requires explicitly
-confirming a close and reopening Doter. Finish active dictation before opening settings.
+**Optional Discord auto-mute** is an independent setting, off by default.
+It works with the global dictation shortcut and with a recognized manual
+Dictate microphone click in the selected Dot. In **Dictation and Discord**,
+you see whether auto-mute is ON or OFF. Turn it off any time. It does not
+require the global shortcut to be enabled.
+
+For first-time Discord setup, select **Set up Discord**. The supported stable
+Discord 1.0.9275 client restarts once (calls/streams disconnect); startup,
+profile ownership, graceful exit and exclusive storage lock are checked.
+Doter verifies or adds one conflict-free neutral F13
+[Push to Mute](https://support.discord.com/hc/en-us/articles/217083547-How-do-I-add-different-Keybinds)
+binding rather than a mute toggle. Existing assigned shortcuts are not
+overwritten. If Discord stays in the tray, choose Quit Discord there within
+60 seconds; Doter continues the same transaction automatically.
+After restart confirm Voice Activity, the enabled matching binding and
+closed Discord keybind settings. A successful confirmation immediately
+enables and saves auto-mute; there is no second Save step. Declining final
+activation or an unsuccessful confirmed reconfiguration leaves auto-mute off. A stored binding is not proof of actual
+in-call microphone state, so test it in a call. A live restart and
+post-restart binding readback passed on the pinned Stable version; actual
+in-call mute/restore in this R8 preview is not yet confirmed.
+
+Unsupported versions and unavailable native storage show an existing-key
+fallback instead of trying an unverified edit. Assign a dedicated F13–F24
+key to Push to Mute in Discord, select that key in Doter, then confirm the
+binding and Voice Activity. A programmable keyboard may be needed for manual
+assignment. Reserve the key for this purpose; don't physically hold it during
+dictation. The temporary hold expires if the host stops responding or exits.
+Doter does not toggle Discord's mute state and does not deliberately unmute anyone.
+Windows accepting a key event is not confirmation from Discord. Discord
+in a browser and Discord Push to Talk mode are unsupported. See [offline setup and
+optional build dependency](src/OfflineStorage/README.md).
+
+Finish active dictation before opening settings. The general Settings dialog
+also offers Dictation and Discord. Changing the Codex usage option applies
+immediately (disabling it clears displayed usage numbers and stops scheduling
+new reads; an already-started refresh may finish). Changing the selected Dot
+or notification-control mode requires explicitly confirming a close and reopening
+Doter.
 
 ## What it does
 

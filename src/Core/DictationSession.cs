@@ -48,8 +48,12 @@ internal sealed class DictationSession {
  async Task<string> Read(string action){
   try{var op=page(action);if(await Task.WhenAny(op,Task.Delay(1000))==op)return await op;trace("Adapter: "+action+" timed out");return "timeout";}catch{return "unavailable";}
  }
- internal async Task Toggle(DictationSettings settings){
-  if(Busy||!eligible())return;int ticket=epoch;Busy=true;
+ internal Task Toggle(DictationSettings settings){return Operate(settings,false);}
+ // Manual click is start-only, never an implicit Stop. The native bridge has
+ // already claimed the exact user gesture; this uses the same lease/state.
+ internal Task StartManual(DictationSettings settings){return Operate(settings,true);}
+ async Task Operate(DictationSettings settings,bool manual){
+  if(Busy||!eligible()||(manual&&(Active||!settings.Discord)))return;int ticket=epoch;Busy=true;
   try{
    if(Active)Pulse();
    string state=await Read("probe");if(!Valid(ticket))return;
@@ -80,7 +84,7 @@ internal sealed class DictationSession {
    }
    // The adapter rechecks the exact chat and the current controls atomically before click.
    if(!Pulse()){Reset(false);notice(L("Discord key hold was lost before recording. Dictation was not started.","Удержание клавиши Discord потеряно до записи. Диктовка не началась."));return;}
-   startPending=true;var result=await Read("start");if(!Valid(ticket))return;
+   startPending=true;var result=await Read(manual?"manual-start":"start");if(!Valid(ticket))return;
    if(result!="started"&&result!="timeout"){Reset(false);notice(L("Start was not confirmed. Check Doter's microphone before speaking.","Начало записи не подтверждено. Проверь микрофон Doter, прежде чем говорить."));return;}
    // The real Dot may display "Starting dictation; click to cancel" for seconds.
    // That is not an active Stop control. Keep the lease, wait for an independent

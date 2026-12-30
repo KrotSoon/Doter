@@ -43,25 +43,145 @@ internal static class PortableConfig {
  internal static bool RequiresRestart(string appliedId,bool appliedGuard,string selectedId,bool selectedGuard){
   return !String.Equals(appliedId,selectedId,StringComparison.Ordinal)||appliedGuard!=selectedGuard;
  }
+ // Build the editor independently of storage so layout can be tested using synthetic preferences.
+ internal static Form CreateSetupDialog(bool valid,string url,bool initialGuard,bool initialUsage,bool russian,Action<IWin32Window> dictationSettings,Func<IWin32Window,string,bool,bool> authorizeChange,Func<Uri,bool,bool,bool> persist,IWin32Window owner){
+  Func<string,string,string> l=(en,ru)=>russian?ru:en;
+  var f=new Form{
+   Text=l("Doter · Settings","Doter · Настройки"),Font=new Font("Segoe UI",10),
+   AutoScaleDimensions=new SizeF(96,96),AutoScaleMode=AutoScaleMode.Dpi,
+   ClientSize=new Size(690,dictationSettings!=null?790:authorizeChange!=null?660:620),MinimumSize=new Size(480,390),
+   StartPosition=owner==null?FormStartPosition.CenterScreen:FormStartPosition.CenterParent,
+   FormBorderStyle=FormBorderStyle.Sizable,MaximizeBox=false,MinimizeBox=false,ShowInTaskbar=owner==null,
+   BackColor=SetupSurface,ForeColor=SetupInk
+  };
+  f.HandleCreated+=(s,e)=>TryDarkCaption(f.Handle);
+  var scroll=new Panel{Dock=DockStyle.Fill,AutoScroll=true,BackColor=SetupSurface,TabIndex=0,TabStop=false};
+  var body=SetupRows(SetupSurface,20);body.Dock=DockStyle.Top;
+  var wrapped=new List<Control>();
+  Action<TableLayoutPanel,Control> add=(table,control)=>{
+   int row=table.RowCount++;table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+   control.Dock=DockStyle.Fill;table.Controls.Add(control,0,row);
+  };
+  Func<string,Color,FontStyle,float,Padding,Label> label=(text,color,style,size,margin)=>{
+   var result=new Label{Text=text,UseMnemonic=false,AutoSize=true,ForeColor=color,Font=new Font("Segoe UI",size,style),Margin=margin};
+   wrapped.Add(result);return result;
+  };
+  Func<string,TableLayoutPanel> group=title=>{
+   var card=SetupRows(SetupCard,16);card.Margin=new Padding(0,0,0,12);
+   card.Paint+=(s,e)=>{var r=card.ClientRectangle;r.Width--;r.Height--;if(r.Width>0&&r.Height>0)using(var pen=new Pen(SetupBorder))e.Graphics.DrawRectangle(pen,r);};
+   add(body,card);
+   add(card,label(title,SetupInk,FontStyle.Bold,11,new Padding(0,0,0,12)));
+   return card;
+  };
+
+  add(body,label(l("Settings","Настройки"),SetupInk,FontStyle.Bold,17,new Padding(0,0,0,4)));
+  add(body,label(l("Doter preferences for this device.","Локальные параметры Doter на этом устройстве."),SetupMuted,FontStyle.Regular,10,new Padding(0,0,0,18)));
+
+  var account=group(l("Your Dot","Ваш Дот"));
+  add(account,label(l("Dot address","Адрес Дота"),SetupInk,FontStyle.Regular,10,new Padding(0,0,0,5)));
+  var input=new TextBox{
+   Text=valid?url:"",AccessibleName=l("Dot address","Адрес Дота"),BackColor=SetupField,ForeColor=SetupInk,
+   BorderStyle=BorderStyle.FixedSingle,Margin=new Padding(0,0,0,6),TabIndex=0
+  };
+  add(account,input);
+  add(account,label(l("https://chatgpt.com/dots?id=YOUR_ID","https://chatgpt.com/dots?id=YOUR_ID"),SetupMuted,FontStyle.Regular,9,new Padding(0,0,0,9)));
+  add(account,label(l("Doter uses its own browser profile. Sign in yourself when ChatGPT opens. Accounts and browser cookies are not imported.","Doter использует отдельный профиль браузера. Войдите сами, когда откроется ChatGPT. Аккаунты и куки браузера не импортируются."),SetupMuted,FontStyle.Regular,10,new Padding(0)));
+  var err=label("",SetupError,FontStyle.Regular,10,new Padding(0,8,0,0));err.Visible=false;add(account,err);
+
+  var integration=group(l("Desktop integration","Интеграция с приложением"));
+  var guard=SetupCheck(l("Suppress desktop notifications","Скрывать уведомления ChatGPT Desktop"),valid&&initialGuard);
+  wrapped.Add(guard);add(integration,guard);
+  add(integration,label(l("Temporarily suppress all official ChatGPT Desktop banners and sounds while Doter is visible. Previous values are restored when hidden or exiting.","Временно отключает все баннеры и звуки официального ChatGPT Desktop, пока Doter виден. При скрытии или выходе прежние значения восстанавливаются."),SetupMuted,FontStyle.Regular,10,new Padding(22,0,0,14)));
+  var usage=SetupCheck(l("Show Codex usage (same account only)","Показывать лимиты Codex (тот же аккаунт)"),valid&&initialUsage);
+  wrapped.Add(usage);add(integration,usage);
+  add(integration,label(l("Enable only if the installed Codex account matches the ChatGPT account you use in Doter.","Включайте только если аккаунт в установленном Codex совпадает с аккаунтом ChatGPT, используемым в Doter."),SetupMuted,FontStyle.Regular,10,new Padding(22,0,0,0)));
+  input.TextChanged+=(s,e)=>{usage.Checked=false;err.Visible=false;};
+
+  if(dictationSettings!=null){
+   var voice=group(l("Voice & Discord","Голос и Discord"));
+   add(voice,label(l("Configure the dictation shortcut and Discord microphone behavior.","Настройте горячую клавишу диктовки и поведение микрофона Discord."),SetupMuted,FontStyle.Regular,10,new Padding(0,0,0,12)));
+   var dictation=SetupButton(l("Dictation and Discord…","Диктовка и Discord…"),false);
+   dictation.AutoSize=true;dictation.AutoSizeMode=AutoSizeMode.GrowAndShrink;dictation.Padding=new Padding(12,5,12,5);dictation.MinimumSize=new Size(0,36);
+   dictation.Click+=(s,e)=>dictationSettings(f);
+   var actionRow=new FlowLayoutPanel{AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,WrapContents=false,Margin=new Padding(0),Padding=new Padding(0)};
+   actionRow.Controls.Add(dictation);add(voice,actionRow);
+  }
+  if(authorizeChange!=null)
+   add(body,label(l("Dictation settings take effect when saved in their own dialog. Usage changes apply here. Changing the Dot or notification control requires reopening Doter.","Диктовка применяется при сохранении в своём окне. Лимиты применяются здесь. Для смены Дота или режима уведомлений нужно заново открыть Doter."),SetupMuted,FontStyle.Regular,9,new Padding(2,0,2,0)));
+
+  var footer=new Panel{Dock=DockStyle.Bottom,Height=68,BackColor=SetupSurface,TabIndex=1};
+  footer.Paint+=(s,e)=>{using(var pen=new Pen(SetupBorder))e.Graphics.DrawLine(pen,0,0,footer.ClientSize.Width,0);};
+  var buttons=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,WrapContents=false,Padding=new Padding(16,12,16,12)};
+  var save=SetupButton(authorizeChange==null?l("Continue","Продолжить"):l("Apply","Применить"),true);
+  var cancel=SetupButton(l("Cancel","Отмена"),false);cancel.DialogResult=DialogResult.Cancel;
+  cancel.TabIndex=1;save.TabIndex=0;buttons.Controls.Add(save);buttons.Controls.Add(cancel);footer.Controls.Add(buttons);
+  Action<string> showError=message=>{err.Text=message;err.Visible=true;body.PerformLayout();f.ActiveControl=input;scroll.ScrollControlIntoView(err);};
+  save.Click+=(s,e)=>{
+   Uri u;string id;
+   if(!Uri.TryCreate(input.Text.Trim(),UriKind.Absolute,out u)||!TryTarget(u,out id)){
+    showError(l("Use a valid HTTPS chatgpt.com Dot link with exactly one ID.","Нужна корректная HTTPS-ссылка на Дота chatgpt.com с одним идентификатором."));return;
+   }
+   if(authorizeChange!=null&&!authorizeChange(f,id,guard.Checked))return;
+   if(!persist(u,guard.Checked,usage.Checked)){showError(l("Could not save local preferences.","Не удалось сохранить локальные настройки."));return;}
+   f.DialogResult=DialogResult.OK;
+  };
+
+  // Keep the action bar visible and allow the cards to scroll on smaller or high-DPI screens.
+  // Reserve scrollbar width even when it is hidden to avoid reflow bouncing at a height threshold.
+  bool layingOut=false;
+  Action reflow=()=>{
+   if(layingOut||f.IsDisposed)return;layingOut=true;
+   try{
+    int available=Math.Max(100,scroll.ClientSize.Width-body.Padding.Horizontal-SystemInformation.VerticalScrollBarWidth-4);
+    body.SuspendLayout();
+    try{
+     foreach(var control in wrapped){
+      var parent=control.Parent as TableLayoutPanel;
+      int inset=parent==body?0:parent.Padding.Horizontal+parent.Margin.Horizontal;
+      int width=Math.Max(100,available-inset-control.Margin.Horizontal);
+      if(control.MaximumSize.Width!=width)control.MaximumSize=new Size(width,0);
+     }
+    }finally{body.ResumeLayout(true);}
+   }finally{layingOut=false;}
+  };
+  scroll.Controls.Add(body);f.Controls.Add(scroll);f.Controls.Add(footer);
+  scroll.ClientSizeChanged+=(s,e)=>reflow();
+  f.Shown+=(s,e)=>{
+   var work=Screen.FromControl(f).WorkingArea;
+   int w=Math.Min(f.Width,Math.Max(200,work.Width-24)),h=Math.Min(f.Height,Math.Max(200,work.Height-24));
+   f.MinimumSize=new Size(Math.Min(f.MinimumSize.Width,w),Math.Min(f.MinimumSize.Height,h));
+   f.Size=new Size(w,h);
+   f.Location=new Point(Math.Max(work.Left,Math.Min(f.Left,work.Right-w)),Math.Max(work.Top,Math.Min(f.Top,work.Bottom-h)));
+   reflow();
+  };
+  f.AcceptButton=save;f.CancelButton=cancel;reflow();
+  return f;
+ }
+ static readonly Color SetupSurface=Color.FromArgb(23,23,23),SetupCard=Color.FromArgb(32,32,32),SetupField=Color.FromArgb(40,40,40),
+  SetupBorder=Color.FromArgb(58,58,58),SetupInk=Color.FromArgb(243,244,244),SetupMuted=Color.FromArgb(171,173,179),
+  SetupAccent=Color.FromArgb(225,0,138),SetupError=Color.FromArgb(255,155,167);
+ static TableLayoutPanel SetupRows(Color color,int padding){
+  var rows=new TableLayoutPanel{AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,RowCount=0,ColumnCount=1,Padding=new Padding(padding),BackColor=color,ForeColor=SetupInk};
+  rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));return rows;
+ }
+ static CheckBox SetupCheck(string text,bool value){
+  return new CheckBox{Text=text,Checked=value,AutoSize=true,ForeColor=SetupInk,BackColor=SetupCard,Margin=new Padding(0,0,0,5),UseVisualStyleBackColor=false};
+ }
+ static Button SetupButton(string text,bool primary){
+  var btn=new Button{Text=text,FlatStyle=FlatStyle.Flat,UseVisualStyleBackColor=false,BackColor=primary?SetupAccent:SetupField,
+   ForeColor=primary?Color.White:SetupInk,Size=new Size(122,38),Margin=new Padding(6,0,0,0)};
+  btn.FlatAppearance.BorderColor=primary?SetupAccent:SetupBorder;
+  btn.FlatAppearance.MouseOverBackColor=primary?Color.FromArgb(204,0,125):Color.FromArgb(52,52,52);
+  btn.FlatAppearance.MouseDownBackColor=primary?Color.FromArgb(183,0,112):Color.FromArgb(44,44,44);
+  return btn;
+ }
+ [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+ static extern int DwmSetWindowAttribute(IntPtr hwnd,int attr,ref int value,int size);
+ static void TryDarkCaption(IntPtr handle){try{int enable=1;if(DwmSetWindowAttribute(handle,20,ref enable,4)!=0)DwmSetWindowAttribute(handle,19,ref enable,4);}catch{}}
  public static bool Load(bool force,Action<IWin32Window> dictationSettings=null,Func<IWin32Window,string,bool,bool> authorizeChange=null,IWin32Window owner=null){
   Directory.CreateDirectory(Data);bool valid=authorizeChange!=null?Id!=null:LoadWithoutUi();if(valid&&!force)return true;
-  using(var f=new Form{Text="Doter — Setup",Width=570,Height=dictationSettings!=null?494:390,StartPosition=owner==null?FormStartPosition.CenterScreen:FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
-   var label=new Label{Left=16,Top=16,Width=520,Height=58,Text=Text("Paste the official link to your own Dot. Examples:\r\nhttps://chatgpt.com/dots?id=YOUR_ID or https://chatgpt.com/dots/YOUR_ID","Вставьте официальную ссылку на своего Дота. Примеры:\r\nhttps://chatgpt.com/dots?id=YOUR_ID или https://chatgpt.com/dots/YOUR_ID")};
-   var input=new TextBox{Left=16,Top=78,Width=520,Text=valid?Url:""};
-   var help=new Label{Left=16,Top=112,Width=520,Height=55,Text=Text("Doter uses a separate local browser profile. Sign in yourself when ChatGPT opens. No accounts or browser cookies are imported.","Doter использует отдельный локальный профиль браузера. Войдите сами, когда откроется ChatGPT. Аккаунты и данные браузера не импортируются.")};
-   var guard=new CheckBox{Left=16,Top=174,Width=520,Height=40,Text=Text("Optional: temporarily suppress ALL official ChatGPT Desktop banners and sounds while Doter is visible. Restore previous values when hidden or exiting.","Необязательно: временно отключать ВСЕ уведомления и звуки ChatGPT Desktop при открытом окне Doter. Настройки восстановятся при скрытии или выходе."),Checked=valid&&Guard};
-   var usage=new CheckBox{Left=16,Top=218,Width=520,Height=44,Text=Text("Optional: show local Codex usage inside this Dot window. Confirm that your installed Codex account matches the account you will sign in with here.","Необязательно: показывать лимиты Codex. Подтвердите, что локальный аккаунт Codex совпадает с аккаунтом, в который вы войдёте здесь."),Checked=valid&&Usage};
-   input.TextChanged+=(s,e)=>usage.Checked=false;
-   var err=new Label{Left=16,Top=265,Width=520,Height=25,ForeColor=Color.Firebrick};
-   var save=new Button{Left=348,Top=297,Width=92,Height=32,Text=Text("Continue","Продолжить")};var cancel=new Button{Left=444,Top=297,Width=92,Height=32,Text=Text("Cancel","Отмена"),DialogResult=DialogResult.Cancel};
-   save.Click+=(s,e)=>{Uri u;string id;if(!Uri.TryCreate(input.Text.Trim(),UriKind.Absolute,out u)||!TryTarget(u,out id)){err.Text=Text("Use a valid HTTPS chatgpt.com Dot link, with exactly one ID.","Введите корректную HTTPS-ссылку на Дота с одним идентификатором.");return;}if(authorizeChange!=null&&!authorizeChange(f,id,guard.Checked))return;if(!SaveSelection(u,guard.Checked,usage.Checked)){err.Text=Text("Could not save local preferences.","Не удалось сохранить локальные настройки.");return;}f.DialogResult=DialogResult.OK;};
-   if(dictationSettings!=null){var dictation=new Button{Left=16,Top=263,Width=340,Height=32,Text=Text("Dictation shortcut and Discord…","Горячая клавиша диктовки и Discord…")};dictation.Click+=(s,e)=>dictationSettings(f);f.Controls.Add(dictation);err.Top+=42;save.Top+=42;cancel.Top+=42;}
-   if(authorizeChange!=null){
-    var live=new Label{Left=16,Top=307,Width=520,Height=48,Text=Text("Dictation and usage changes apply immediately. Saving a different Dot or notification setting requires reopening Doter.","Диктовка и лимиты меняются сразу. Для смены Dot или режима уведомлений потребуется повторно открыть Doter.")};
-    f.Controls.Add(live);err.Top+=52;save.Top+=52;cancel.Top+=52;save.Text=Text("Apply","Применить");
-   }
-   f.Controls.AddRange(new Control[]{label,input,help,guard,usage,err,save,cancel});f.AcceptButton=save;f.CancelButton=cancel;return (owner==null?f.ShowDialog():f.ShowDialog(owner))==DialogResult.OK;
-  }
+  using(var f=CreateSetupDialog(valid,Url,Guard,Usage,IsRussian(),dictationSettings,authorizeChange,SaveSelection,owner))
+   return (owner==null?f.ShowDialog():f.ShowDialog(owner))==DialogResult.OK;
  }
  public static string Script(string file){
   // Serialize the validated ID, never concatenate a raw URL or arbitrary input into JS.

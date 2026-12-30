@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 
 // The native tests compile and run without a WebView, Discord, a microphone, or a Doter profile.
-static class PortableConfig { public static string Text(string en,string ru){return en;} }
+static class PortableConfig { public static string Data{get{return Path.GetTempPath();}} public static string Text(string en,string ru){return en;} }
 class DictationTests {
  static int count;
  static void Expect(bool ok,string message){if(!ok)throw new Exception(message);count++;Console.WriteLine("PASS "+message);}
@@ -22,7 +22,7 @@ class DictationTests {
   Task<string> Read(string op){
    if(custom!=null)return custom(op);
    if(op=="probe")return Task.FromResult(state);
-   if(op=="start"){starts++;state="recording";return Task.FromResult("started");}
+   if(op=="start"||op=="manual-start"){starts++;state="recording";return Task.FromResult("started");}
    if(op=="stop"){stops++;state="idle";return Task.FromResult("stopped");}
    throw new Exception("unexpected action "+op);
   }
@@ -111,6 +111,41 @@ class DictationTests {
   f=new Fixture();await f.Toggle();f.state="unavailable";await f.session.Check();f.clock+=1500;f.state="recording";await f.session.Check();
   Expect(f.session.Active&&f.stops==0&&f.lease.disposed==0,"recording recovers from short UI gap");
   f=new Fixture();var pending=new TaskCompletionSource<string>();f.custom=x=>pending.Task;Task running=f.Toggle();f.session.Reset(false);pending.SetResult("idle");await running;Expect(f.lease.held==0&&f.starts==0,"late result after target change has no effect");
+  // Both entry points own the exact same recorder state and lease. The browser
+  // fixture independently proves the manual-start click is single-use/target bound.
+  f=new Fixture();f2=f;bool ordered=false;f.custom=x=>{
+   if(x=="manual-start"){ordered=f2.lease.held==1&&f2.lease.disposed==0;f2.starts++;f2.state="recording";return Task.FromResult("started");}
+   if(x=="start")throw new Exception("manual entry must use the claimed adapter");
+   if(x=="stop"){f2.stops++;f2.state="transcribing";return Task.FromResult("stopped");}
+   return Task.FromResult(f2.state);};
+  f.prefs.Enabled=false;await f.session.StartManual(f.prefs);
+  Expect(ordered&&f.starts==1&&f.session.Active,"manual trusted start is independent of shortcut setting and holds key before click");
+  await f.session.StartManual(f.prefs);Expect(f.starts==1&&f.stops==0&&f.lease.held==1,"second manual start can't stop or duplicate owned recorder");
+  await f.Toggle();f.state="transcribing";await f.session.Check();
+  Expect(f.stops==1&&f.lease.disposed==1,"hotkey stop shares a manually-created lease and releases in transcription");
+  f.state="idle";await f.session.Check();Expect(!f.session.Active&&f.lease.disposed==1,"manual-start draft retires without second release");
+  f=new Fixture();await f.session.StartManual(f.prefs);f.state="idle";await f.session.Check();
+  Expect(!f.session.Active&&f.lease.disposed==1&&f.stops==0,"manual cancel of manual session releases without any stop click");
+  f=new Fixture();await f.session.StartManual(f.prefs);f.state="transcribing";await f.session.Check();
+  Expect(f.session.Active&&f.lease.disposed==1&&f.stops==0,"user Stop after manual session releases on transcribing without dispatching stop");
+  f.session.Reset(true);Expect(f.lease.disposed==1,"route/close after manual stop never double releases");
+  f=new Fixture();f.prefs.Discord=false;await f.session.StartManual(f.prefs);
+  Expect(f.lease.held==0&&f.starts==0&&f.stops==0,"manual integration off leaves actual button to page; no native action");
+  f=new Fixture();f.lease.allowed=false;await f.session.StartManual(f.prefs);
+  Expect(f.starts==0&&f.lease.disposed==1,"manual start cannot record if mute acquisition fails");
+  f=new Fixture();f2=f;f.custom=x=>Task.FromResult(x=="probe"?"idle":"unavailable");await f.session.StartManual(f.prefs);
+  Expect(f.lease.held==1&&f.lease.disposed==1&&!f.session.Active,"stale manual DOM resume releases hold and does not retry generic start");
+  f=new Fixture();await f.session.StartManual(f.prefs);f.session.Reset(true);
+  Expect(f.lease.held==1&&f.lease.disposed==1&&!f.session.Active,"manual recorder route/close resets only one lease");
+  f=new Fixture();f2=f;var manualStartPending=new TaskCompletionSource<string>();
+  f.custom=x=>{
+   if(x=="manual-start"){f2.starts++;return manualStartPending.Task;}
+   return Task.FromResult(f2.state);
+  };
+  var manualRunning=f.session.StartManual(f.prefs);await f.Toggle();
+  Expect(f.starts==1&&f.lease.held==1,"concurrent hotkey while manual start pending is ignored");
+  f.session.Reset(true);manualStartPending.SetResult("started");await manualRunning;
+  Expect(!f.session.Active&&f.lease.disposed==1,"stale manual result after close cannot reactivate lease");
  }
  static void Helpers(){
   Expect(DiscordHold.HeldShortcutNames((int)Keys.D,k=>k==0x11||k==0x12||k==0x10||k==(int)Keys.D)=="Ctrl + Alt + Shift + D","diagnostic only names held modifiers and configured base key");
@@ -249,6 +284,22 @@ class DictationTests {
   Expect(DiscordHold.RunBind(key,10000,()=>true,k=>false,()=>false,k=>1,release)==DiscordHold.BindResult.PartialReleased&&releases==1,"partial pair releases once and never replays keydown");
   int attempts=0;
   Expect(DiscordHold.RunBind(key,10000,()=>true,k=>false,()=>false,k=>1,(k,up)=>{attempts++;return false;})==DiscordHold.BindResult.ReleaseUnconfirmed&&attempts==5,"partial release retry is bounded");
+  int quitCalls=0,quitChecks=0;var releasedKeys=new System.Collections.Generic.List<int>();
+  Func<uint> quitSequence=()=>{quitCalls++;return 4;};
+  Func<int,bool> quitRelease=k=>{releasedKeys.Add(k);return true;};
+  Expect(DiscordHold.RunQuitShortcut(()=>true,k=>false,()=>false,quitSequence,quitRelease)==DiscordHold.BindResult.Sent&&quitCalls==1&&releasedKeys.Count==0,"normal Exit accelerator is one paired sequence");
+  Expect(DiscordHold.RunQuitShortcut(()=>++quitChecks==1,k=>false,()=>false,quitSequence,quitRelease)==DiscordHold.BindResult.WrongApp&&quitCalls==1,"lost exact foreground refuses Exit");
+  Expect(DiscordHold.RunQuitShortcut(()=>true,k=>true,()=>false,quitSequence,quitRelease)==DiscordHold.BindResult.KeysHeld&&quitCalls==1,"held F4 refuses Exit");
+  Expect(DiscordHold.RunQuitShortcut(()=>true,k=>false,()=>true,quitSequence,quitRelease)==DiscordHold.BindResult.KeysHeld&&quitCalls==1,"physical modifier refuses Exit");
+  Expect(DiscordHold.RunQuitShortcut(()=>true,k=>false,()=>false,()=>0,quitRelease)==DiscordHold.BindResult.Failed&&releasedKeys.Count==0,"no accepted events never send keyup");
+  Expect(DiscordHold.RunQuitShortcut(()=>true,k=>false,()=>false,()=>1,quitRelease)==DiscordHold.BindResult.PartialReleased&&releasedKeys.Count==1&&releasedKeys[0]==0x12,"partial Alt-down releases only Alt");
+  releasedKeys.Clear();
+  Expect(DiscordHold.RunQuitShortcut(()=>true,k=>false,()=>false,()=>2,quitRelease)==DiscordHold.BindResult.PartialReleased&&releasedKeys.Count==2&&releasedKeys[0]==0x73&&releasedKeys[1]==0x12,"partial Alt+F4 releases exact owned keys in order");
+  releasedKeys.Clear();
+  Expect(DiscordHold.RunQuitShortcut(()=>true,k=>false,()=>false,()=>3,quitRelease)==DiscordHold.BindResult.PartialReleased&&releasedKeys.Count==1&&releasedKeys[0]==0x12,"already released F4 not released again");
+  Expect(DiscordHold.RunQuitShortcut(()=>true,k=>false,()=>false,()=>{throw new InvalidOperationException();},quitRelease)==DiscordHold.BindResult.ReleaseUnconfirmed&&releasedKeys.Count==1,"unknown sequence acceptance aborts without another input attempt");
+  int releaseAttempts=0;
+  Expect(DiscordHold.RunQuitShortcut(()=>true,k=>false,()=>false,()=>2,k=>{releaseAttempts++;return false;})==DiscordHold.BindResult.ReleaseUnconfirmed&&releaseAttempts==10,"partial exit release retry is bounded");
   string local=@"C:\fixture\Local";
   Expect(DiscordHold.IsDiscordInstall("Discord",@"C:\fixture\Local\Discord\app-1.0.9000\Discord.exe",local),"standard installed Discord path accepted");
   Expect(DiscordHold.IsDiscordInstall("discordptb",@"C:\fixture\Local\DiscordPTB\app-1.0.1\DiscordPTB.exe",local),"standard PTB installation accepted");
@@ -265,8 +316,87 @@ class DictationTests {
   s.Key=(int)Keys.A;s.Modifiers=0;Expect(!s.Valid(),"unmodified typing cannot start a global recorder");
   File.WriteAllText(path,"{broken");s=DictationSettings.Load(path);Expect(!s.Enabled&&!s.Discord,"corrupt file falls back to disabled");
  }
- static int Main(string[] args){
-  try{Sessions().GetAwaiter().GetResult();Helpers();Binding();DiscordSetupTests();HotApply();Settings(args[0]);Console.WriteLine(count+" native assertions passed");return 0;}
+ static void SettingsEditor(){
+  var original=new DictationSettings{Enabled=true};
+  int attempts=0;bool writeOK=true;
+  var state=new DictationSettings.EditorState(original,p=>{attempts++;return writeOK?null:"synthetic save failed";});
+  Expect(state.Commit(p=>p.Discord=true)==null&&state.Current.Discord&&!original.Discord&&attempts==1,"immediate setting commit does not mutate prior snapshot");
+  Expect(state.Commit(p=>p.Discord=true)==null&&attempts==1,"unchanged setting avoids redundant persistence");
+  writeOK=false;
+  Expect(state.Commit(p=>p.Discord=false)=="synthetic save failed"&&state.Current.Discord&&attempts==2,"failed immediate setting write preserves active state");
+  Expect(state.Commit(p=>p.Key=p.MuteKey)!=null&&attempts==2,"invalid immediate hotkey never calls persistence");
+  var disabled=new DictationSettings.EditorState(new DictationSettings{Key=(int)Keys.F13,Enabled=false},p=>null);
+  Expect(disabled.Commit(p=>p.Discord=true)==null&&disabled.Current.Discord,"disabled global F13 does not conflict with manual dictation mute");
+  Expect(disabled.Commit(p=>p.Enabled=true)!=null&&!disabled.Current.Enabled&&disabled.Current.Discord,"enabling conflicting global F13 requires another shortcut");
+  int writes=0,confirmations=0,setupCalls=0;
+  bool allow=true,save=true;
+  Func<DictationSettings,string> persist=p=>{writes++;return save?null:"synthetic failure";};
+  Func<string,string,bool> confirm=(body,caption)=>{confirmations++;return allow;};
+  var ready=new DiscordOfflineSetup.Outcome(DiscordOfflineSetup.Stage.Ready){Key=(int)Keys.F13,Changed=true,Restart=DiscordOfflineSetup.RestartState.Restarted};
+  Func<int,int,System.Threading.CancellationToken,Action<DiscordOfflineSetup.Phase>,Task<DiscordOfflineSetup.Outcome>> run=(wanted,trigger,ct,progress)=>{
+   setupCalls++;Expect(wanted==(int)Keys.F13&&trigger==(int)Keys.D,"setup uses existing global shortcut unchanged");return Task.FromResult(ready);
+  };
+  using(var form=DictationSettings.CreateEditor(new DictationSettings(),persist,out state,true,confirm,run)){
+   var enabled=(CheckBox)form.Controls.Find("dictationEnabled",true)[0];
+   var mute=(CheckBox)form.Controls.Find("discordAutoMute",true)[0];
+   var indicator=(Label)form.Controls.Find("discordMuteStatus",true)[0];
+   Expect(form.BackColor.R==23&&form.BackColor.G==23&&form.Controls.Find("uiaConfigureDiscord",true).Length==0&&form.Controls.Find("manualConfigureDiscord",true).Length==0,
+    "compact dark editor omits obsolete setup wizards");
+   Expect(indicator.Text.Contains("OFF")&&!state.Current.Discord&&!state.Current.Enabled,"initial status represents saved OFF settings");
+   enabled.Checked=true;
+   Expect(state.Current.Enabled&&writes==1&&state.Current.Key==(int)Keys.D,"global toggle applies immediately");
+   mute.Checked=true;
+   Expect(state.Current.Discord&&writes==2&&confirmations==1&&indicator.Text.Contains("ON"),"confirmed mute immediately applies with no Save click");
+   enabled.Checked=false;
+   Expect(!state.Current.Enabled&&state.Current.Discord&&writes==3,"manual dictation mute preference independent of global hotkey");
+   mute.Checked=false;
+   Expect(!state.Current.Discord&&indicator.Text.Contains("OFF")&&writes==4,"disabling auto-mute persists OFF");
+   allow=false;mute.Checked=true;
+   Expect(state.Current.Discord&&writes==5&&confirmations==1,"same explicitly confirmed key can be re-enabled without another prompt");
+  }
+  writes=confirmations=setupCalls=0;allow=false;save=true;
+  using(var form=DictationSettings.CreateEditor(new DictationSettings(),persist,out state,true,confirm,run)){
+   ((CheckBox)form.Controls.Find("discordAutoMute",true)[0]).Checked=true;
+   Expect(!state.Current.Discord&&writes==0&&confirmations==1,"unconfirmed direct enable remains OFF");
+  }
+  writes=confirmations=setupCalls=0;allow=true;save=true;
+  using(var form=DictationSettings.CreateEditor(new DictationSettings{Enabled=true},persist,out state,true,confirm,run)){
+   ClickFixture((Button)form.Controls.Find("configureDiscord",true)[0]);
+   Expect(setupCalls==1&&confirmations==2&&writes==1&&state.Current.Discord&&state.Current.MuteKey==(int)Keys.F13&&state.Current.Key==(int)Keys.D,
+    "successful setup plus one activation confirmation persists auto-mute immediately");
+  }
+  writes=confirmations=setupCalls=0;
+  Func<string,string,bool> declineActivation=(message,caption)=>++confirmations==1;
+  using(var form=DictationSettings.CreateEditor(new DictationSettings{Enabled=true},persist,out state,true,declineActivation,run)){
+   ClickFixture((Button)form.Controls.Find("configureDiscord",true)[0]);
+   Expect(setupCalls==1&&confirmations==2&&writes==0&&!state.Current.Discord,"declined activation remains OFF after verified binding");
+  }
+  writes=confirmations=setupCalls=0;allow=true;
+  Func<int,int,System.Threading.CancellationToken,Action<DiscordOfflineSetup.Phase>,Task<DiscordOfflineSetup.Outcome>> fail=(wanted,trigger,ct,progress)=>{
+   setupCalls++;return Task.FromResult(new DiscordOfflineSetup.Outcome(DiscordOfflineSetup.Stage.CloseBlocked));};
+  using(var form=DictationSettings.CreateEditor(new DictationSettings{Enabled=true,Discord=true},persist,out state,true,confirm,fail)){
+   ClickFixture((Button)form.Controls.Find("configureDiscord",true)[0]);
+   Expect(setupCalls==1&&writes==1&&!state.Current.Discord&&confirmations==1,"failed reconfiguration persists OFF before external setup");
+  }
+  writes=confirmations=setupCalls=0;save=false;
+  using(var form=DictationSettings.CreateEditor(new DictationSettings{Enabled=true,Discord=true},persist,out state,true,confirm,fail)){
+   ClickFixture((Button)form.Controls.Find("configureDiscord",true)[0]);
+   Expect(setupCalls==0&&writes==1&&state.Current.Discord,"failed local disable prevents touching Discord");
+  }
+  writes=confirmations=setupCalls=0;save=true;
+  using(var form=DictationSettings.CreateEditor(new DictationSettings{Enabled=true},persist,out state,false,confirm,run)){
+   ClickFixture((Button)form.Controls.Find("configureDiscord",true)[0]);
+   Expect(setupCalls==0&&writes==0&&confirmations==0&&!state.Current.Discord,"unavailable storage offers existing binding without touching Discord");
+  }
+ }
+ static void ClickFixture(Button button){
+  // Hidden synthetic form: invoke a control's action without showing a window,
+  // pumping input or creating any external process. The setup runner is a mock.
+  typeof(ButtonBase).GetMethod("OnClick",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)
+   .Invoke(button,new object[]{EventArgs.Empty});
+ }
+ [STAThread] static int Main(string[] args){
+  try{Sessions().GetAwaiter().GetResult();Helpers();Binding();DiscordSetupTests();HotApply();Settings(args[0]);SettingsEditor();Console.WriteLine(count+" native assertions passed");return 0;}
   catch(Exception e){Console.Error.WriteLine(e);return 1;}
  }
 }
