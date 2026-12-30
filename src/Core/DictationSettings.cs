@@ -8,6 +8,18 @@ using System.Web.Script.Serialization;
 
 // Reserve a replacement registration before retiring the old one. A blocked
 // shortcut or failed preference write must not interrupt the working binding.
+internal static class DictationAutoDiagnostics {
+ static readonly HashSet<string> Status=new HashSet<string>{ "armed","idle","recording","transcribing","starting","stopped","cleared","auto-wait","auto-ready","unavailable","offroute","ambiguous","timeout" };
+ static readonly HashSet<string> Reason=new HashSet<string>{ "NO_TOKEN","LIFECYCLE","ROUTE","HIDDEN","FOCUS","ALERT","COMPOSER_AMBIGUOUS","COMPOSER_UNAVAILABLE","PHASE","EDITOR_COUNT","SEND_COUNT","START_COUNT","SEND_IDENTITY","ATTACHMENT_OR_ALERT","NATIVE_CANCEL","STALE_TOKEN","NOT_READY","TTL","COMMIT_RECHECK","SEND_DISPATCHED","TOKEN_FORMAT","DRAFT_NOT_EMPTY","ANCHOR_MISSING","ANCHOR_TOO_BROAD","ARMED","SCOPE_CHANGED","STOP_ACK","STOP_NOT_ACKNOWLEDGED","PROCESSING_OBSERVED","WAIT_PROCESSING","PROCESSING_NOT_OBSERVED","EMPTY_RESULT","RESULT_TOO_LONG","SEND_DISABLED","EDITOR_MUTATION","STABILITY_SAMPLE","SAMPLE_CHANGED","STABILITY_WAIT","READY","PAGE_HIDE","BLUR","VISIBILITY","NAVIGATION","USER_INPUT","USER_KEY","USER_CLICK" };
+ internal static string Parse(string response,out string reason){
+  reason="INVALID_RESPONSE";
+  if(response==null||response.Length>80)return "unavailable";
+  var parts=response.Split('|');
+  if(parts.Length==1&&Status.Contains(parts[0])){reason="BRIDGE_NO_REASON";return parts[0];}
+  if(parts.Length!=2||!Status.Contains(parts[0])||!Reason.Contains(parts[1]))return "unavailable";
+  reason=parts[1];return parts[0];
+ }
+}
 internal sealed class DictationHotkeys : IDisposable {
  public enum Result { Applied, AppliedOldReleaseFailed, Conflict, SaveFailed, SaveFailedReleaseUnconfirmed, Invalid }
  internal enum Gate { Ready, Route, Hidden, Keys, Busy, Foreground }

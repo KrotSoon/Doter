@@ -56,7 +56,7 @@ internal sealed class DictationSession {
   trace("Recorder: active again after transcribing; manual check required");
  }
  async Task<string> Read(string action){
-  try{var op=page(action);if(await Task.WhenAny(op,Task.Delay(1000))==op)return await op;trace("Adapter: "+action+" timed out");return "timeout";}catch{return "unavailable";}
+  try{var op=page(action);if(await Task.WhenAny(op,Task.Delay(1000))==op)return await op;trace("Adapter: "+action.Split(':')[0]+" timed out");return "timeout";}catch{return "unavailable";}
  }
  internal Task Toggle(DictationSettings settings){return Operate(settings,false);}
  // Manual click is start-only, never an implicit Stop. The native bridge has
@@ -110,7 +110,7 @@ internal sealed class DictationSession {
     var proposed=Guid.NewGuid().ToString("N");
     autoTicket=proposed;
     string armed=await Read("auto-arm:"+proposed);if(!Valid(ticket))return;
-    if(armed!="armed"||recoveryRequested||autoTicket!=proposed)CancelAuto();
+    if(armed!="armed"||recoveryRequested||autoTicket!=proposed){trace("AUTO_NATIVE:ARM_REJECTED");CancelAuto();}
     if(recoveryRequested){Reset(false);return;}
     if(!Pulse()){Reset(false);return;}
    }
@@ -144,14 +144,14 @@ internal sealed class DictationSession {
   if(!eligible()){Reset(true);return;}
   int ticket=epoch;Busy=true;
   try{
-   if(!Pulse())CancelAuto();
+   if(!Pulse()){if(autoTicket!=null)trace("AUTO_NATIVE:LEASE_LOST");CancelAuto();}
    string preparedToken=autoStop?autoTicket:null;
    string state=await Read(preparedToken!=null?"auto-check:"+preparedToken:"probe");if(!Valid(ticket))return;
    if(state=="auto-ready"){
     // Prepare is read-only. Cancel (including a denied hide/settings request)
     // can arrive while waiting; only the still-current ticket may commit.
     if(preparedToken==null||preparedToken!=autoTicket||!autoStop||recoveryRequested||!transcribing||now()-finishAt>=DraftLimitMs||!Pulse()){
-     CancelAuto();return;
+     trace("AUTO_NATIVE:PREPARE_REJECTED");CancelAuto();return;
     }
     // Linearization boundary: the native UI authorizes one commit dispatch.
     // Later cancellation can invalidate the JS token but cannot recall a

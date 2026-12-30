@@ -33,6 +33,10 @@ class DictationTests {
   public override Task<string> ReadLineAsync(){return ++n==1?Task.FromResult("HOLD"):forever.Task;}
  }
  static async Task Sessions(){
+  string diagnosticReason;
+  Expect(DictationAutoDiagnostics.Parse("unavailable|ANCHOR_TOO_BROAD",out diagnosticReason)=="unavailable"&&diagnosticReason=="ANCHOR_TOO_BROAD","host parses a fixed diagnostic reason");
+  Expect(DictationAutoDiagnostics.Parse("idle|PRIVATE synthetic text",out diagnosticReason)=="unavailable"&&diagnosticReason=="INVALID_RESPONSE","host rejects arbitrary page data from diagnostics");
+  Expect(DictationAutoDiagnostics.Parse("timeout",out diagnosticReason)=="timeout"&&diagnosticReason=="BRIDGE_NO_REASON","bridge failure has fixed diagnostic reason");
   Expect(!new DictationSettings().AutoSend,"automatic send defaults OFF");
   int hostCancels=0;
   Expect(!DictationHotkeys.ConsumePendingAutoShortcut(false,()=>hostCancels++)&&hostCancels==0,"host gate leaves regular and second shortcut alone");

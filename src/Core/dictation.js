@@ -233,9 +233,12 @@
       const editors=editorCandidates.filter(e=>!editorCandidates.some(other=>other!==e&&e.contains(other)));
       const bs=buttons(scope), sends=bs.filter(sendSentinel);
       const starters=bs.filter(b=>controlRole(b,dotRoots.has(scope))==='start'&&enabled(b));
-      if(editors.length!==1||sends.length!==1||starters.length!==1||sends[0].tagName!=='BUTTON'||attr(sends[0],'data-testid')!=='send-button'||sends[0].hasAttribute('formaction'))return null;
+      if(editors.length!==1)return {scope,phase:'blocked',reason:'EDITOR_COUNT'};
+      if(sends.length!==1)return {scope,phase:'blocked',reason:'SEND_COUNT'};
+      if(starters.length!==1)return {scope,phase:'blocked',reason:'START_COUNT'};
+      if(sends[0].tagName!=='BUTTON'||attr(sends[0],'data-testid')!=='send-button'||sends[0].hasAttribute('formaction'))return {scope,phase:'blocked',reason:'SEND_IDENTITY'};
       const editor=editors[0];
-      if(editor.querySelector('img,video,audio,[contenteditable="false"],[data-attachment-id]')||scope.querySelector('[data-testid*="attachment"],[data-testid*="upload"],[role="alert"]'))return null;
+      if(editor.querySelector('img,video,audio,[contenteditable="false"],[data-attachment-id]')||scope.querySelector('[data-testid*="attachment"],[data-testid*="upload"],[role="alert"]'))return {scope,phase:'blocked',reason:'ATTACHMENT_OR_ALERT'};
       const text=editor.tagName==='TEXTAREA'?editor.value:editor.textContent;
       return {scope,phase:'idle',editor,text,send:sends[0]};
     }
@@ -292,14 +295,17 @@
     const random = crypto.getRandomValues.bind(crypto);
     if (!Number.isSafeInteger(initialPolicyEpoch) || initialPolicyEpoch<0) return 'unavailable';
     let enabled = initialEnabled === true, pending = null, policyEpoch=initialPolicyEpoch, installed=false;
-    let auto=null;
-    const clearAuto=()=>{if(auto&&auto.observer)auto.observer.disconnect();auto=null;};
-    const invalidate = () => {pending = null;clearAuto();};
-    const safeAuto=()=>__doterExact()&&document.visibilityState==='visible'&&document.hasFocus()&&!document.querySelector('[role="alert"],dialog[open],[aria-modal="true"]');
+    let auto=null, reason='NO_TOKEN', lastInvalidation='NO_TOKEN';
+    const clearAuto=(why)=>{if(auto&&auto.observer)auto.observer.disconnect();if(auto&&why)lastInvalidation=why;auto=null;};
+    const invalidate = (why) => {pending = null;clearAuto(typeof why==='string'?why:'LIFECYCLE');};
+    const safetyReason=()=>!__doterExact()?'ROUTE':document.visibilityState!=='visible'?'HIDDEN':!document.hasFocus()?'FOCUS':document.querySelector('[role="alert"],dialog[open],[aria-modal="true"]')?'ALERT':null;
+    const safeAuto=()=>!safetyReason();
+    const snapshotReason=s=>s&&s.reason?s.reason:s==='ambiguous'?'COMPOSER_AMBIGUOUS':s==='offroute'?'ROUTE':!s||!s.scope?'COMPOSER_UNAVAILABLE':'PHASE';
+    const result=(status,code)=>{reason=code;return status;};
     const autoScope=s=>auto&&s&&s.scope&&(s.scope===auto.initial||auto.anchor.contains(s.scope))&&auto.anchor.isConnected;
     const autoCommand=(action,arg,deadline)=>{
       const probe=()=>evaluate('probe',0,null);
-      if(action==='auto-cancel'){if(auto&&auto.id===arg)clearAuto();return 'cleared';}
+      if(action==='auto-cancel'){if(auto&&auto.id===arg)clearAuto('NATIVE_CANCEL');return result('cleared','NATIVE_CANCEL');}
       if(action==='auto-commit'){
         const s=evaluate('auto-snapshot',0,null);
         // Commit independently repeats every identity and readiness check.
@@ -307,44 +313,52 @@
         const valid=auto&&auto.id===arg&&auto.phase==='ready'&&auto.href===location.href&&Date.now()<=auto.until&&Date.now()<=auto.readyUntil&&m&&
           Number.isFinite(deadline)&&Date.now()<=deadline&&safeAuto()&&autoScope(s)&&s.phase==='idle'&&s.editor===m.editor&&s.send===m.send&&s.text===m.text&&
           (!auto.observer||!auto.observer.takeRecords().length)&&s.send.isConnected&&!s.send.matches(':disabled')&&!s.send.closest('[aria-disabled="true"],[aria-busy="true"]');
+        let failure=!auto?lastInvalidation:auto.id!==arg?'STALE_TOKEN':auto.phase!=='ready'?'NOT_READY':auto.href!==location.href?'ROUTE':Date.now()>auto.until||Date.now()>auto.readyUntil||Date.now()>deadline?'TTL':safetyReason()||(!autoScope(s)?snapshotReason(s):s.phase!=='idle'?snapshotReason(s):'COMMIT_RECHECK');
         if(auto&&auto.id===arg)clearAuto(); // consume only the matching ticket
-        if(!valid)return 'idle';
-        s.send.click();return 'idle'; // synchronously dispatched, no retry
+        if(!valid)return result('idle',failure);
+        s.send.click();return result('idle','SEND_DISPATCHED'); // synchronously dispatched, no retry
       }
-      if(!Number.isFinite(deadline)||Date.now()>deadline||!safeAuto()||typeof arg!=='string'||!/^[a-f0-9]{32}$/.test(arg)){clearAuto();return action==='auto-stop'?evaluate('stop',deadline,null):probe();}
+      if(!Number.isFinite(deadline)||Date.now()>deadline||!safeAuto()||typeof arg!=='string'||!/^[a-f0-9]{32}$/.test(arg)){const why=Date.now()>deadline||!Number.isFinite(deadline)?'TTL':safetyReason()||'TOKEN_FORMAT';clearAuto(why);return result(action==='auto-stop'?evaluate('stop',deadline,null):probe(),why);}
       const s=evaluate('auto-snapshot',0,null);
       if(action==='auto-arm'){
         clearAuto();
-        if(!s||s.phase!=='idle'||s.text.trim()!==''||!s.scope.parentElement)return 'unavailable';
+        if(!s||s.phase!=='idle')return result('unavailable',snapshotReason(s));
+        if(s.text.trim()!=='')return result('unavailable','DRAFT_NOT_EMPTY');
+        if(!s.scope.parentElement)return result('unavailable','ANCHOR_MISSING');
         const anchor=s.scope.parentElement;
-        if(anchor.matches('html,body,main,[role="main"]'))return 'unavailable';
+        if(anchor.matches('html,body,main,[role="main"]'))return result('unavailable','ANCHOR_TOO_BROAD');
         auto={id:arg,href:location.href,initial:s.scope,anchor,phase:'armed',until:Date.now()+105000,sample:null};
-        return 'armed';
+        return result('armed','ARMED');
       }
       const valid=auto&&auto.id===arg&&auto.href===location.href&&Date.now()<=auto.until&&autoScope(s);
+      const invalidReason=()=>!auto?lastInvalidation:auto.id!==arg?'STALE_TOKEN':auto.href!==location.href?'ROUTE':Date.now()>auto.until?'TTL':!autoScope(s)?(s&&s.scope?'SCOPE_CHANGED':snapshotReason(s)):'PHASE';
       if(action==='auto-stop'){
         const accepted=valid&&auto.phase==='armed'&&s.phase==='recording';
-        if(!accepted)clearAuto();
-        const result=evaluate('stop',deadline,null);
-        if(accepted&&result==='stopped'){auto.phase='stopped';auto.until=Date.now()+15000;}else clearAuto();
-        return result;
+        const why=accepted?'STOP_ACK':invalidReason();
+        if(!accepted)clearAuto(why);
+        const status=evaluate('stop',deadline,null);
+        if(accepted&&status==='stopped'){auto.phase='stopped';auto.until=Date.now()+15000;}else clearAuto('STOP_NOT_ACKNOWLEDGED');
+        return result(status,accepted&&status!=='stopped'?'STOP_NOT_ACKNOWLEDGED':why);
       }
-      if(!valid){clearAuto();return probe();}
-      if(s.phase==='transcribing'&&(auto.phase==='stopped'||auto.phase==='processing')){auto.phase='processing';return 'transcribing';}
-      if(s.phase==='recording'&&auto.phase==='stopped')return 'recording';
-      if(s.phase!=='idle'||auto.phase!=='processing'||typeof s.text!=='string'||!s.text.trim()||s.text.length>20000||s.send.matches(':disabled')||s.send.closest('[aria-disabled="true"],[aria-busy="true"]')||!s.send.isConnected){clearAuto();return probe();}
+      if(!valid){const why=invalidReason();clearAuto(why);return result(probe(),why);}
+      if(s.phase==='transcribing'&&(auto.phase==='stopped'||auto.phase==='processing')){auto.phase='processing';return result('transcribing','PROCESSING_OBSERVED');}
+      if(s.phase==='recording'&&auto.phase==='stopped')return result('recording','WAIT_PROCESSING');
+      if(s.phase!=='idle'||auto.phase!=='processing'||typeof s.text!=='string'||!s.text.trim()||s.text.length>20000||s.send.matches(':disabled')||s.send.closest('[aria-disabled="true"],[aria-busy="true"]')||!s.send.isConnected){
+        const why=s.phase!=='idle'?snapshotReason(s):auto.phase!=='processing'?'PROCESSING_NOT_OBSERVED':typeof s.text!=='string'||!s.text.trim()?'EMPTY_RESULT':s.text.length>20000?'RESULT_TOO_LONG':'SEND_DISABLED';
+        clearAuto(why);return result(probe(),why);
+      }
       if(!auto.sample){
         auto.sample={editor:s.editor,send:s.send,text:s.text,at:Date.now()};
         const observed=auto;
-        auto.observer=new MutationObserver(()=>{if(auto===observed)clearAuto();});
+        auto.observer=new MutationObserver(()=>{if(auto===observed)clearAuto('EDITOR_MUTATION');});
         auto.observer.observe(s.editor,{subtree:true,childList:true,characterData:true,attributes:true});
-        return 'auto-wait';
+        return result('auto-wait','STABILITY_SAMPLE');
       }
-      if(auto.sample.editor!==s.editor||auto.sample.send!==s.send||auto.sample.text!==s.text){clearAuto();return probe();}
-      if(Date.now()-auto.sample.at<500)return 'auto-wait';
+      if(auto.sample.editor!==s.editor||auto.sample.send!==s.send||auto.sample.text!==s.text){clearAuto('SAMPLE_CHANGED');return result(probe(),'SAMPLE_CHANGED');}
+      if(Date.now()-auto.sample.at<500)return result('auto-wait','STABILITY_WAIT');
       // Prepare only. A second native dispatch must still authorize this token.
       auto.phase='ready';auto.readyUntil=Date.now()+650;
-      return 'auto-ready';
+      return result('auto-ready','READY');
     };
     function fresh(ticket) {
       return !!pending && pending.ticket === ticket && pending.generation===policyEpoch && pending.href === location.href &&
@@ -353,7 +367,11 @@
     }
     function command(key, action, arg, deadline) {
       if (key !== secret || !installed || typeof __doterExact !== 'function') return 'unavailable';
-      if (['auto-arm','auto-stop','auto-check','auto-commit','auto-cancel'].includes(action))return autoCommand(action,arg,deadline);
+      if (['auto-arm','auto-stop','auto-check','auto-commit','auto-cancel'].includes(action)){
+        const diagnostics=arg&&typeof arg==='object'&&arg.diagnostic===true;
+        const status=autoCommand(action,diagnostics?arg.token:arg,deadline);
+        return diagnostics?status+'|'+reason:status;
+      }
       if (action === 'configure') {
         if (!__doterExact() || !Number.isFinite(deadline) || Date.now()>deadline || !arg ||
             typeof arg.enabled!=='boolean' || !Number.isSafeInteger(arg.generation) || arg.generation<policyEpoch)
@@ -380,16 +398,16 @@
     Object.defineProperty(window,slot,{value:command,configurable:false,writable:false,enumerable:false});
     // Route changes invalidate a pending gesture even if SPA navigation returns to
     // the same selected Dot; the native bridge independently binds to its route epoch.
-    window.addEventListener('pagehide',invalidate,true);
-    window.addEventListener('blur',event=>{if(event.target===window)invalidate();},true);
-    document.addEventListener('visibilitychange',invalidate,true);
-    window.addEventListener('popstate',invalidate,true);
-    window.addEventListener('hashchange',invalidate,true);
-    if (window.navigation) window.navigation.addEventListener('navigate',invalidate);
-    for(const event of ['beforeinput','input','paste','drop','pointerdown','compositionstart'])window.addEventListener(event,e=>{if(e.isTrusted||auto&&auto.sample)clearAuto();},true);
-    window.addEventListener('keydown',e=>{if(e.isTrusted&&!['Control','Alt','Shift','Meta'].includes(e.key))clearAuto();},true);
+    window.addEventListener('pagehide',()=>invalidate('PAGE_HIDE'),true);
+    window.addEventListener('blur',event=>{if(event.target===window)invalidate('BLUR');},true);
+    document.addEventListener('visibilitychange',()=>invalidate('VISIBILITY'),true);
+    window.addEventListener('popstate',()=>invalidate('NAVIGATION'),true);
+    window.addEventListener('hashchange',()=>invalidate('NAVIGATION'),true);
+    if (window.navigation) window.navigation.addEventListener('navigate',()=>invalidate('NAVIGATION'));
+    for(const event of ['beforeinput','input','paste','drop','pointerdown','compositionstart'])window.addEventListener(event,e=>{if(e.isTrusted||auto&&auto.sample)clearAuto('USER_INPUT');},true);
+    window.addEventListener('keydown',e=>{if(e.isTrusted&&!['Control','Alt','Shift','Meta'].includes(e.key))clearAuto('USER_KEY');},true);
     window.addEventListener('click',event=>{
-      if(event.isTrusted)clearAuto();
+      if(event.isTrusted)clearAuto('USER_CLICK');
       if (!enabled || event.isTrusted !== true || !__doterExact()) return;
       if (!event.cancelable || event.defaultPrevented || event.button!==0) { invalidate(); return; }
       const target = evaluate('target',0,null);

@@ -12,8 +12,22 @@ partial class MainWindow {
  [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hwnd,int id);
  readonly Stopwatch dictationClock=Stopwatch.StartNew();
  readonly System.Collections.Generic.Queue<string> dictationTrace=new System.Collections.Generic.Queue<string>();
+ readonly System.Collections.Generic.Queue<string> autoTrace=new System.Collections.Generic.Queue<string>();
+ string lastAutoStage;
+ void TraceAuto(string action,string status,string reason){
+  string stage=action+" "+status+" "+reason;
+  if(stage==lastAutoStage)return;
+  lastAutoStage=stage;
+  if(autoTrace.Count>=96)autoTrace.Dequeue();
+  autoTrace.Enqueue(dictationClock.ElapsedMilliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture)+" ms | "+stage);
+  TraceDictation("Auto-send: "+stage);
+  try{System.IO.File.WriteAllLines(System.IO.Path.Combine(PortableConfig.Data,"dictation-auto-diagnostics.log"),autoTrace.ToArray());}catch{}
+ }
  Form dictationTraceWindow;TextBox dictationTraceBox;string lastProbeStatus;
  void TraceDictation(string stage){
+  if(stage=="AUTO_NATIVE:ARM_REJECTED"){TraceAuto("native","cancelled","ARM_REJECTED");return;}
+  if(stage=="AUTO_NATIVE:PREPARE_REJECTED"){TraceAuto("native","cancelled","PREPARE_REJECTED");return;}
+  if(stage=="AUTO_NATIVE:LEASE_LOST"){TraceAuto("native","cancelled","LEASE_LOST");return;}
   if(dictationTrace.Count>=64)dictationTrace.Dequeue();
   dictationTrace.Enqueue(dictationClock.ElapsedMilliseconds.ToString()+" ms | "+stage);
   if(dictationTraceBox!=null&&!dictationTraceBox.IsDisposed){dictationTraceBox.Lines=dictationTrace.ToArray();dictationTraceBox.SelectionStart=dictationTraceBox.TextLength;dictationTraceBox.ScrollToCaret();}
@@ -199,13 +213,17 @@ partial class MainWindow {
    int colon=action.IndexOf(':');if(colon<0)return "unavailable";
    string command=action.Substring(0,colon),token=action.Substring(colon+1);
    if(!System.Text.RegularExpressions.Regex.IsMatch(token,"^[a-f0-9]{32}$"))return "unavailable";
-   if(command=="auto-cancel")return await ExecuteManualBridge(command,token,command=="auto-commit"?ManualDeadline()-400:ManualDeadline());
-   if(!CanDictate()||SettingsBusy||animating||!HasMainForeground()||!dictationPrefs.AutoSend){
+   if(command!="auto-arm"&&command!="auto-stop"&&command!="auto-check"&&command!="auto-commit"&&command!="auto-cancel")return "unavailable";
+   if(command!="auto-cancel"&&(!CanDictate()||SettingsBusy||animating||!HasMainForeground()||!dictationPrefs.AutoSend)){
+    string blocked=!CanDictate()?"NATIVE_VISIBILITY_ROUTE":SettingsBusy?"NATIVE_SETTINGS":animating?"NATIVE_ANIMATION":!HasMainForeground()?"NATIVE_FOCUS":"SETTING_OFF";
+    TraceAuto(command,"offroute",blocked);
     if(command=="auto-stop"&&CanMonitorDictation())return await ReadDictation("stop");
     return "offroute";
    }
-   if(command!="auto-arm"&&command!="auto-stop"&&command!="auto-check"&&command!="auto-commit")return "unavailable";
-   return await ExecuteManualBridge(command,token,command=="auto-commit"?ManualDeadline()-400:ManualDeadline());
+   var argument=new System.Collections.Generic.Dictionary<string,object>{{"token",token},{"diagnostic",true}};
+   string response=await ExecuteManualBridge(command,argument,command=="auto-commit"?ManualDeadline()-400:ManualDeadline());
+   string reason;string autoStatus=DictationAutoDiagnostics.Parse(response,out reason);
+   TraceAuto(command,autoStatus,reason);return autoStatus;
   }
   bool manualStart=action=="manual-start",starting=action=="start"||manualStart;
   // Manual entry is independent of the dormant global shortcut. Once acquired,
@@ -310,6 +328,7 @@ partial class MainWindow {
  }
  async void ToggleDictation(){
   TraceDictation("WM_HOTKEY: received");
+  if(dictationPrefs!=null&&dictationPrefs.AutoSend)TraceAuto("hotkey","received","SETTING_ON");
   if(dictation!=null&&DictationHotkeys.ConsumePendingAutoShortcut(dictation.AutoSendPending,dictation.CancelAuto)){
    TraceDictation("WM_HOTKEY: pending auto-send cancelled; shortcut consumed");
    TellDictation(PortableConfig.Text("Automatic sending cancelled. Review the draft.","Автоотправка отменена. Проверьте черновик."));return;

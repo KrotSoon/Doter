@@ -169,6 +169,22 @@ test('manual Dictate bridge accepts one actual idle click; all other controls st
       await ready();await invoke('auto-commit',secret,'2'.repeat(32));assert.equal((await clicks()).filter(c=>c[0]==='Send').length,0);
       await invoke('auto-cancel',secret,key);await invoke('auto-commit',secret,key);assert.equal((await clicks()).filter(c=>c[0]==='Send').length,0);
     });
+    await t.test('diagnostic reason codes contain only fixed state and cause, never editor text',async()=>{
+      const arg={diagnostic:true,token:'3'.repeat(32)};
+      const idle=text=>composer('<textarea aria-label="Message">'+text+'</textarea>'+mic+button('Send','data-testid="send-button"'));
+      await markup(idle('synthetic private draft'));
+      await evalJS('Object.defineProperty(document,"hasFocus",{configurable:true,value:()=>true});true');
+      assert.equal(await invoke('auto-arm',secret,arg),'unavailable|DRAFT_NOT_EMPTY');
+      await markup(composer('<textarea aria-label="Message"></textarea>'+mic+sendButton));
+      assert.equal(await invoke('auto-arm',secret,arg),'unavailable|SEND_IDENTITY');
+      await markup(idle(''));await evalJS('Object.defineProperty(document,"hasFocus",{configurable:true,value:()=>false});true');
+      assert.equal(await invoke('auto-arm',secret,arg),'idle|FOCUS');
+      await evalJS('Object.defineProperty(document,"hasFocus",{configurable:true,value:()=>true});true');
+      assert.equal(await invoke('auto-arm',secret,arg),'armed|ARMED');
+      await evalJS('window.dispatchEvent(new Event("blur"))');
+      assert.equal(await invoke('auto-check',secret,arg),'idle|BLUR');
+      assert.deepEqual(await clicks(),[]);
+    });
     await t.test('duplicate trusted mic clicks share the pending gesture',async()=>{
       await markup(composer(mic));await click('Dictate');await click('Dictate');
       const id=await ticket();assert.deepEqual(await clicks(),[]);
