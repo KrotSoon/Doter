@@ -4,7 +4,7 @@ using System.Threading.Tasks;
 // All transitions occur on the form thread. Native key lifetime is independently
 // bounded by the helper process. No audio or composer contents cross this boundary.
 internal sealed class DictationSession {
- const int StartupLimitMs=12000, TransitionGraceMs=3000, FinishLimitMs=8000, DraftLimitMs=30000, RescueLimitMs=3500, SessionLimitMs=100000;
+ const int DiscordSettleMs=250, StartupLimitMs=12000, TransitionGraceMs=3000, FinishLimitMs=8000, DraftLimitMs=30000, RescueLimitMs=3500, SessionLimitMs=100000;
  readonly Func<string,Task<string>> page;
  readonly Func<bool> eligible;
  readonly Func<IDictationHold> makeHold;
@@ -84,6 +84,13 @@ internal sealed class DictationSession {
     bool held=await lease.Start(settings.MuteKey);trace(held?"Windows accepted key input; Discord mute is unverified":"Discord key hold not confirmed");
     if(!Valid(ticket))return;
     if(!held){Reset(false);notice(L("Could not hold the Discord key. Dictation was not started.","Не удалось удержать клавишу Discord. Диктовка не началась."));return;}
+    // Separate the OS-accepted mute key from the recording click. This is
+    // an acoustic timing experiment, not evidence that Discord really muted.
+    if(recoveryRequested){Reset(false);return;}
+    if(!Pulse()){Reset(false);notice(L("Discord key hold was lost before recording. Dictation was not started.","Удержание клавиши Discord потеряно до записи. Диктовка не началась."));return;}
+    trace("Discord: 250 ms settling interval before recording");
+    await wait(DiscordSettleMs);
+    if(!Valid(ticket))return;
    }
    // The adapter rechecks the exact chat and the current controls atomically before click.
    if(recoveryRequested){Reset(false);return;}

@@ -108,6 +108,15 @@ test('manual Dictate bridge accepts one actual idle click; all other controls st
       assert.equal(await invoke('resume',secret,id),'unavailable');
       assert.equal((await messages()).length,1);
     });
+    await t.test('250 ms post-claim settling preserves one manual click with a fresh resume deadline',async()=>{
+      await markup(composer(mic));await click('Dictate');const id=await ticket();
+      assert.equal(await invoke('claim',secret,id),'claimed');
+      await new Promise(resolve=>setTimeout(resolve,250));
+      assert.deepEqual(await clicks(),[]);
+      assert.equal(await invoke('resume',secret,id),'started');
+      assert.deepEqual(await clicks(),[['Dictate',false]]);
+      assert.equal(await invoke('resume',secret,id),'unavailable');
+    });
     await t.test('duplicate trusted mic clicks share the pending gesture',async()=>{
       await markup(composer(mic));await click('Dictate');await click('Dictate');
       const id=await ticket();assert.deepEqual(await clicks(),[]);

@@ -16,9 +16,9 @@ class DictationTests {
  class Fixture {
   internal string state="idle";internal int starts,stops,warnings;internal long clock;internal bool eligible=true;
   internal readonly Lease lease=new Lease();internal readonly DictationSession session;
-  internal Func<string,Task<string>> custom;
+  internal Func<string,Task<string>> custom; internal Func<int,Task> waitOverride;
   internal readonly DictationSettings prefs=new DictationSettings{Enabled=true,Discord=true};
-  internal Fixture(){session=new DictationSession(Read,()=>eligible,()=>lease,x=>warnings++,()=>clock,ms=>{clock+=ms;return Task.FromResult(0);});}
+  internal Fixture(){session=new DictationSession(Read,()=>eligible,()=>lease,x=>warnings++,()=>clock,ms=>{clock+=ms;return waitOverride==null?Task.FromResult(0):waitOverride(ms);});}
   Task<string> Read(string op){
    if(custom!=null)return custom(op);
    if(op=="probe")return Task.FromResult(state);
@@ -33,6 +33,19 @@ class DictationTests {
   public override Task<string> ReadLineAsync(){return ++n==1?Task.FromResult("HOLD"):forever.Task;}
  }
  static async Task Sessions(){
+  var settle=new Fixture();var delay=new TaskCompletionSource<int>();
+  settle.waitOverride=ms=>{Expect(ms==250,"only Discord start waits 250 ms");return delay.Task;};
+  var settlingStart=settle.Toggle();Expect(settle.lease.held==1&&settle.starts==0&&!settlingStart.IsCompleted,"key held before recording begins");
+  delay.SetResult(0);await settlingStart;Expect(settle.starts==1&&settle.session.Active,"recording starts once after settle interval");
+  settle=new Fixture();settle.prefs.Discord=false;await settle.Toggle();Expect(settle.clock==0&&settle.starts==1,"ordinary dictation has no added delay");
+  settle=new Fixture();settle.waitOverride=ms=>{settle.lease.pulse=false;return Task.FromResult(0);};await settle.Toggle();
+  Expect(settle.starts==0&&settle.lease.disposed==1,"lost lease during settling cannot start recording");
+  settle=new Fixture();settle.waitOverride=ms=>{settle.session.RequestVisibilityRecovery();return Task.FromResult(0);};await settle.Toggle();
+  Expect(settle.starts==0&&settle.lease.disposed==1,"visibility recovery during settling cannot start recording");
+  settle=new Fixture();settle.waitOverride=ms=>{settle.session.Reset(true);return Task.FromResult(0);};await settle.Toggle();
+  Expect(settle.starts==0&&settle.lease.disposed==1,"invalidated ticket during settling cannot start recording");
+  settle=new Fixture();await settle.session.StartManual(settle.prefs);
+  Expect(settle.clock==250&&settle.starts==1&&settle.session.Active,"manual gesture uses same 250 ms interval");
   var queue=new AnimationIntentQueue();bool show;long stamp,id;
   var gate=new TaskCompletionSource<bool>();var permit=queue.PermitHide(()=>gate.Task,()=>true);
   queue.Add(true,111,1);queue.Add(false,112,2);gate.SetResult(false);
