@@ -32,7 +32,27 @@ class DictationTests {
   int n;readonly TaskCompletionSource<string> forever=new TaskCompletionSource<string>();
   public override Task<string> ReadLineAsync(){return ++n==1?Task.FromResult("HOLD"):forever.Task;}
  }
+ static void OfficialCallDecisions(){
+  Expect(OfficialCallDecision.Classify(0,0,0,0,0,0,false)==OfficialCallDecision.State.Absent,"no official process does not block ordinary call");
+  Expect(OfficialCallDecision.Classify(0,0,0,0,0,0,true)==OfficialCallDecision.State.Unknown,"process enumeration failure is not absence");
+  string pf=@"C:\Program Files";
+  Expect(OfficialCallDecision.VerifiedPath(pf+@"\WindowsApps\OpenAI.Codex_26.1218.14179.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe",pf),"verified packaged official executable");
+  Expect(!OfficialCallDecision.VerifiedPath(@"C:\Temp\ChatGPT.exe",pf)&&!OfficialCallDecision.VerifiedPath(pf+@"\WindowsApps\OpenAI.Codex_26.1218.14179.0_x64__other\app\ChatGPT.exe",pf),"unverified executable never treated as official");
+  Expect(OfficialCallDecision.Classify(1,0,0,0,0,0,false)==OfficialCallDecision.State.Unknown,"unverified named app is never inspected or trusted");
+  Expect(OfficialCallDecision.Classify(4,4,1,1,0,0,false)==OfficialCallDecision.State.Idle,"visible unique idle Start proves local idle");
+  Expect(OfficialCallDecision.Classify(4,4,1,1,1,0,false)==OfficialCallDecision.State.Active,"active controls outweigh idle control");
+  Expect(OfficialCallDecision.Classify(4,4,0,0,0,0,false)==OfficialCallDecision.State.Unknown,"hidden or inaccessible official call state unknown");
+  Expect(OfficialCallDecision.Classify(4,4,1,1,0,0,true)==OfficialCallDecision.State.Unknown,"partial evidence never confidently idle");
+  Expect(OfficialCallDecision.Classify(4,4,1,1,0,1,false)==OfficialCallDecision.State.Unknown,"hidden official top-level peer can mask active call despite visible idle Start");
+  Expect(OfficialCallDecision.Classify(4,4,1,1,1,1,true)==OfficialCallDecision.State.Active,"confirmed active pair wins even with hidden peers");
+  Expect(OfficialCallDecision.Decide(OfficialCallDecision.State.Idle,false)==OfficialCallDecision.Action.Start&&OfficialCallDecision.Decide(OfficialCallDecision.State.Absent,false)==OfficialCallDecision.Action.Start,"idle/absent no prompt");
+  Expect(OfficialCallDecision.Decide(OfficialCallDecision.State.Unknown,false)==OfficialCallDecision.Action.Confirm&&OfficialCallDecision.Decide(OfficialCallDecision.State.Unknown,true)==OfficialCallDecision.Action.Start,"unknown requires separate explicit override");
+  Expect(OfficialCallDecision.Decide(OfficialCallDecision.State.Active,true)==OfficialCallDecision.Action.Block,"confirmed active never overridden");
+  Expect(OfficialCallDecision.SameContext(3,3,"synthetic","synthetic")&&!OfficialCallDecision.SameContext(3,4,"synthetic","synthetic")&&!OfficialCallDecision.SameContext(3,3,"synthetic","other"),"preflight cannot authorize a navigated or replaced context");
+  var cancelled=new VoiceAttempt();cancelled.Cancel();Expect(!cancelled.TryBegin(true,false,true),"declined warning cannot dispatch");
+ }
  static void VoiceAttempts(){
+  OfficialCallDecisions();
   var attempt=new VoiceAttempt();Expect(!attempt.TryBegin(true,false,false)&&!attempt.Issued,"voice waits for explicit idle start control");
   Expect(attempt.TryBegin(true,false,true)&&attempt.Issued&&attempt.State==VoiceAttempt.Phase.Pending,"voice initial dispatch exactly once");
   Expect(!attempt.TryBegin(true,false,true)&&!attempt.CanEndLocal,"voice pending never dispatches again or clicks hangup before ownership");
