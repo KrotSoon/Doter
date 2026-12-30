@@ -3,7 +3,7 @@
 
   const onDot=()=>__doterExact();
   if(!onDot())return {packed:false,reason:'route',canStart:false,activeCandidate:false};
-  if(typeof window.__DoterVoicePack==='function'&&window.__DoterVoicePackVersion===3)return window.__DoterVoicePack();
+  if(typeof window.__DoterVoicePack==='function'&&window.__DoterVoicePackVersion===4)return window.__DoterVoicePack();
   if(typeof window.__DoterVoiceDispose==='function')window.__DoterVoiceDispose();
   const regionLabels=new Set(['Call controls','Voice call controls','Управление звонком','Управление вызовом','Элементы управления звонком','Элементы управления вызовом','Управление голосовым вызовом','Управление голосовым звонком','Управление разговором']);
   const muteLabels=new Set(['Mute microphone','Unmute microphone','Mute mic','Unmute mic','Отключить микрофон','Включить микрофон','Выключить микрофон','Включить звук микрофона','Отключить звук микрофона','Приглушить микрофон','Выкл. микрофон','Вкл. микрофон']);
@@ -34,9 +34,28 @@
     (document.head||root).append(style);
   };
   const enabledStart=()=>{
-    const b=[...document.querySelectorAll('button,[role="button"]')].filter(e=>startLabels.has(label(e))&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&e.getAttribute('aria-pressed')!=='true'&&e.getAttribute('aria-busy')!=='true'&&!e.closest('[hidden]'));
+    const b=[...document.querySelectorAll('button,[role="button"]')].filter(e=>startLabels.has(label(e))&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&e.getAttribute('aria-pressed')!=='true'&&e.getAttribute('aria-busy')!=='true'&&!e.closest('[hidden],[inert],[aria-hidden="true"],article,[data-message-id],[role="dialog"]')&&e.getClientRects().length&&getComputedStyle(e).display!=='none'&&e.style.visibility!=='hidden');
     return b.length===1;
   };
+  // Only short accessibility/status labels outside chat messages or inside a
+  // positively identified call region. Exact phrases are conservative UI
+  // recognition, not a way to inspect another WebView/client's call.
+  const conflictText=new Set(['Another call is active','Another call is already active','A call is already in progress','Call already in progress','You are already in a call','Another voice call is active','Другой звонок уже активен','Звонок уже идёт','Звонок уже идет','Вы уже в звонке','Уже идёт звонок','Уже идет звонок']);
+  const errorText=new Set(['Could not start call','Failed to start call','Call failed','Unable to start call','Voice call failed','Не удалось начать звонок','Не удалось подключиться к звонку','Ошибка звонка']);
+  const genericText=new Set(['Something went wrong','An error occurred','Что-то пошло не так','Произошла ошибка']);
+  function failureStatus(){
+    for(const node of document.querySelectorAll('[role="alert"],[role="status"],[role="alertdialog"],[role="dialog"]')){
+      if(node.closest('[hidden],[inert],[aria-hidden="true"],article,[data-message-id],textarea,[contenteditable="true"],[role="textbox"]')||!node.getClientRects().length)continue;
+      const region=node.closest('[role="region"][aria-label]');
+      const scoped=!!region&&regionLabels.has(label(region))&&!composer(region);
+      const values=[label(node),node.getAttribute('title')||''];
+      // Only a short leaf alert, never container/chat transcript text.
+      if(node.childNodes.length===1&&node.firstChild.nodeType===3&&node.firstChild.nodeValue.length<=120)values.push(node.firstChild.nodeValue.trim());
+      if(values.some(v=>conflictText.has(v)))return 'conflict';
+      if(values.some(v=>errorText.has(v)||(scoped||window.__DoterVoiceStartIssued===true)&&genericText.has(v)))return 'error';
+    }
+    return '';
+  }
   function scan(){
     const candidates=[],matches=[];
     for(const r of document.querySelectorAll('[role="region"][aria-label]')){
@@ -56,13 +75,14 @@
       }
       if(((knownRegion||shape)&&exactPair)||permission)matches.push({element:r,permission,drag:drags.length===1?drags[0]:null});
     }
-    const activeCandidate=candidates.length>0;
-    return {matches,candidates,activeCandidate,canStart:!activeCandidate&&enabledStart()};
+    const activeCandidate=candidates.length>0,failure=failureStatus();
+    return {matches,candidates,activeCandidate,failure,canStart:!failure&&!activeCandidate&&enabledStart()};
   }
   function pack(){
     if(!onDot()){dispose();return {packed:false,reason:'route',canStart:false,activeCandidate:false};}
     install();
     const d=scan();
+    if(d.failure){clearMarks();return {packed:false,reason:d.failure,canStart:false,activeCandidate:d.activeCandidate,failure:d.failure};}
     if(d.matches.length!==1){
       clearMarks();
       return {packed:false,reason:d.matches.length?'ambiguous-call-card':'call-card-not-ready',canStart:d.canStart,activeCandidate:d.activeCandidate,candidates:d.candidates.slice(0,4)};
@@ -92,6 +112,6 @@
     const rr=r.getBoundingClientRect();
     return {packed:true,canStart:false,activeCandidate:true,permission:match.permission,x:Math.round(rr.x),y:Math.round(rr.y),width:Math.round(rr.width),height:Math.round(rr.height),naturalWidth:Math.round(natural?.width||300),naturalHeight:Math.round(natural?.height||112),radius:natural?.radius??16,background:natural?.background||null,viewportWidth:window.innerWidth,viewportHeight:window.innerHeight,dpr:window.devicePixelRatio||1,label:label(r),buttons:buttons(r).map(label).slice(0,4)};
   }
-  window.__DoterVoicePackVersion=3;window.__DoterVoicePack=pack;window.__DoterVoiceDispose=dispose;
+  window.__DoterVoicePackVersion=4;window.__DoterVoicePack=pack;window.__DoterVoiceDispose=dispose;
   return pack();
 })()

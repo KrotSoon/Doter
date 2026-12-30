@@ -32,7 +32,26 @@ class DictationTests {
   int n;readonly TaskCompletionSource<string> forever=new TaskCompletionSource<string>();
   public override Task<string> ReadLineAsync(){return ++n==1?Task.FromResult("HOLD"):forever.Task;}
  }
+ static void VoiceAttempts(){
+  var attempt=new VoiceAttempt();Expect(!attempt.TryBegin(true,false,false)&&!attempt.Issued,"voice waits for explicit idle start control");
+  Expect(attempt.TryBegin(true,false,true)&&attempt.Issued&&attempt.State==VoiceAttempt.Phase.Pending,"voice initial dispatch exactly once");
+  Expect(!attempt.TryBegin(true,false,true)&&!attempt.CanEndLocal,"voice pending never dispatches again or clicks hangup before ownership");
+  attempt.Ack(false,null);Expect(attempt.Terminal&&!attempt.CanEndLocal&&!attempt.TryBegin(true,false,true),"missing ACK becomes terminal without retry or foreign hangup");
+  attempt=new VoiceAttempt();attempt.Observe(false,true,null);Expect(attempt.State==VoiceAttempt.Phase.Conflict&&!attempt.Issued&&!attempt.CanEndLocal,"existing active UI blocks new start");
+  attempt=new VoiceAttempt();attempt.TryBegin(true,false,true);attempt.Observe(false,false,"conflict");
+  Expect(attempt.Terminal&&attempt.State==VoiceAttempt.Phase.Conflict&&!attempt.CanEndLocal,"explicit conflict does not end another call");
+  attempt=new VoiceAttempt();attempt.TryBegin(true,false,true);attempt.Observe(false,false,"error");
+  Expect(attempt.State==VoiceAttempt.Phase.Error&&!attempt.TryBegin(true,false,true),"generic call error terminal");
+  attempt=new VoiceAttempt();attempt.TryBegin(true,false,true);attempt.Ack(true,null);attempt.Observe(true,true,null);
+  Expect(attempt.State==VoiceAttempt.Phase.Active&&attempt.CanEndLocal,"confirmed own call permits explicit hangup");
+  attempt.RouteChanged();attempt.Observe(true,true,null);Expect(attempt.State==VoiceAttempt.Phase.Unavailable&&!attempt.CanEndLocal&&!attempt.TryBegin(true,false,true),"actual navigation revokes active call ownership; new card cannot be adopted");
+  attempt.Close();Expect(attempt.State==VoiceAttempt.Phase.Closed&&!attempt.TryBegin(true,false,true)&&!attempt.CanEndLocal,"closed attempt cannot dispatch");
+  attempt=new VoiceAttempt();attempt.RouteChanged();Expect(attempt.TryBegin(true,false,true),"pre-dispatch navigation does not block legitimate first attempt");
+  attempt.RouteChanged();attempt.Observe(true,true,null);Expect(attempt.State==VoiceAttempt.Phase.Unavailable&&!attempt.CanEndLocal,"post-dispatch navigation before ACK revokes ownership");
+  attempt=new VoiceAttempt();attempt.Timeout();Expect(attempt.State==VoiceAttempt.Phase.Unavailable&&!attempt.TryBegin(true,false,true),"unavailable initial UI is terminal");
+ }
  static async Task Sessions(){
+  VoiceAttempts();
   string diagnosticReason;
   Expect(DictationAutoDiagnostics.Parse("unavailable|ANCHOR_TOO_BROAD",out diagnosticReason)=="unavailable"&&diagnosticReason=="ANCHOR_TOO_BROAD","host parses a fixed diagnostic reason");
   Expect(DictationAutoDiagnostics.Parse("idle|PRIVATE synthetic text",out diagnosticReason)=="unavailable"&&diagnosticReason=="INVALID_RESPONSE","host rejects arbitrary page data from diagnostics");

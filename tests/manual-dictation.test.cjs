@@ -232,6 +232,41 @@ test('manual Dictate bridge accepts one actual idle click; all other controls st
         if(fail==='route'){await evalJS('history.back();testState.exact=true');await delay(60);}
       }
     });
+    await t.test('voice idle, pending, active, conflict and generic errors do not replay start',async t2=>{
+      const files={'probe':'voice-probe.js','pack':'voice-context-v24.js','start':'voice-start-v22.js','end':'voice-end-v23.js'};
+      const runVoice=async(name)=>{const source=fs.readFileSync(path.join(__dirname,'../src/Core',files[name]),'utf8').replace('__DOTER_VOICE_START_DEADLINE__',String(Date.now()+650)).replace('__DOTER_VOICE_END_DEADLINE__',String(Date.now()+650));return evalJS('(()=>{const __doterExact=()=>testState.exact;return '+source+';})()');};
+      const resetVoice=async html=>{await evalJS('if(window.__DoterVoiceDispose)window.__DoterVoiceDispose();delete window.__DoterVoicePack;delete window.__DoterVoicePackVersion;delete window.__DoterVoiceStartIssued;delete window.__DoterVoiceStartHref;true');await markup(html);};
+      t2.after(async()=>{await resetVoice('');});
+      const startCall=button('Start call'),region=body=>'<div role="region" aria-label="Call controls">'+body+'</div>';
+      await resetVoice(startCall);assert.equal(await runVoice('probe'),false);assert.equal((await runVoice('pack')).canStart,true);
+      assert.equal(await runVoice('start'),true);assert.equal(await runVoice('start'),false);assert.deepEqual(await clicks(),[['Start call',false]]);
+      await resetVoice(region('')+startCall);assert.equal(await runVoice('probe'),true);assert.equal((await runVoice('pack')).activeCandidate,true);assert.equal(await runVoice('start'),'conflict');assert.deepEqual(await clicks(),[]);
+      await resetVoice(region(button('Mute microphone','aria-pressed="false"')+button('End call'))+startCall);
+      assert.equal((await runVoice('pack')).packed,true);assert.equal(await runVoice('start'),'conflict');assert.deepEqual(await clicks(),[]);
+      await resetVoice('<div role="alert">Another call is active</div>'+startCall);
+      assert.equal(await runVoice('probe'),'conflict');assert.equal((await runVoice('pack')).failure,'conflict');assert.equal(await runVoice('start'),'conflict');assert.deepEqual(await clicks(),[]);
+      await resetVoice(region('<div role="alert">Something went wrong</div>')+startCall);
+      assert.equal((await runVoice('pack')).failure,'error');assert.equal(await runVoice('start'),'error');assert.deepEqual(await clicks(),[]);
+      await resetVoice(startCall);await runVoice('pack');assert.equal(await runVoice('start'),true);
+      await evalJS('document.querySelector("#fixture").insertAdjacentHTML("beforeend","<div role=alert>Something went wrong</div>");true');
+      assert.equal((await runVoice('pack')).failure,'error');assert.equal(await runVoice('start'),'error');assert.equal((await clicks()).filter(c=>c[0]==='Start call').length,1);
+      await resetVoice(startCall);await runVoice('pack');assert.equal(await runVoice('start'),true);
+      await evalJS('document.querySelector("#fixture").innerHTML='+JSON.stringify(region(button('Mute microphone','aria-pressed="false"')+button('End call')))+';for(const b of document.querySelectorAll("#fixture button")) b.addEventListener("click", e=>testState.clicks.push([b.getAttribute("aria-label"),e.isTrusted]));true');
+      assert.equal(await runVoice('end'),true);assert.equal(await runVoice('end'),false);assert.equal((await clicks()).filter(c=>c[0]==='End call').length,1);
+      await resetVoice(region(button('Mute microphone','aria-pressed="false"')+button('End call')));assert.equal(await runVoice('end'),false);assert.deepEqual(await clicks(),[]);
+      await resetVoice(startCall);await runVoice('pack');assert.equal(await runVoice('start'),true);
+      await evalJS('history.pushState(null,"","#voice-other");true');await delay(60);
+      await evalJS('history.back();true');await delay(60);
+      await evalJS('document.querySelector("#fixture").innerHTML='+JSON.stringify(region(button('Mute microphone','aria-pressed="false"')+button('End call')))+';true');
+      assert.equal(await runVoice('end'),false);assert.equal((await clicks()).filter(c=>c[0]==='End call').length,0);
+      await resetVoice('<article><div role="alert">Another call is active</div></article>'+startCall);
+      assert.equal(await runVoice('probe'),false);assert.equal((await runVoice('pack')).canStart,true);
+      await resetVoice(button('Start call','style="display:none"'));assert.equal((await runVoice('pack')).canStart,false);assert.equal(await runVoice('start'),false);
+      await resetVoice(button('Start call','aria-hidden="true"'));assert.equal((await runVoice('pack')).canStart,false);assert.equal(await runVoice('start'),false);
+      await resetVoice('');assert.equal((await runVoice('pack')).canStart,false);assert.equal(await runVoice('start'),false);
+      await resetVoice(startCall);await runVoice('pack');await evalJS('testState.exact=false');assert.equal(await runVoice('start'),false);assert.deepEqual(await clicks(),[]);
+      await resetVoice('');await evalJS('if(window.__DoterVoiceDispose)window.__DoterVoiceDispose();true');
+    });
     await t.test('duplicate trusted mic clicks share the pending gesture',async()=>{
       await markup(composer(mic));await click('Dictate');await click('Dictate');
       const id=await ticket();assert.deepEqual(await clicks(),[]);

@@ -255,27 +255,33 @@ partial class MainWindow : Form {
   voiceOpening=true;
   try{
    string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"voice-probe.js");if(!File.Exists(path))return;
-   string existing=await view.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(path));
-   if(!IsUsageRoute(view.Source))return;if(existing=="true"){OpenAnimated(true);return;}if(existing!="false"||quit||IsDisposed)return;
-   voiceContext=new PetContext(this,"voice",view.CoreWebView2.Environment,true);voiceContext.Show();
-  }catch(Exception ex){File.WriteAllText(Path.Combine(PortableConfig.Data,"voice-context-error.txt"),ex.GetType().Name);}
+   var probe=view.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(path));
+   string existing=await System.Threading.Tasks.Task.WhenAny(probe,System.Threading.Tasks.Task.Delay(1300))==probe?await probe:"unavailable";
+   if(!IsUsageRoute(view.Source)||quit||IsDisposed)return;
+   if(existing=="true"){OpenAnimated(true);TellDictation(PortableConfig.Text("A call is already open in this Dot window.","В этом окне Дота уже открыт звонок."));return;}
+   string blocked=null;
+   if(existing=="\"conflict\"")blocked="conflict";else if(existing!="false")blocked="error";
+   voiceContext=new PetContext(this,"voice",view.CoreWebView2.Environment,true,blocked);voiceContext.Show();
+  }catch(Exception ex){File.WriteAllText(Path.Combine(PortableConfig.Data,"voice-context-error.txt"),ex.GetType().Name);if(!quit&&!IsDisposed&&view.CoreWebView2!=null&&IsUsageRoute(view.Source)){voiceContext=new PetContext(this,"voice",view.CoreWebView2.Environment,true,"error");voiceContext.Show();}}
   finally{voiceOpening=false;}
  }
  class PetContext:Form{readonly MainWindow owner;readonly CoreWebView2Environment env;readonly WebView2 web=new WebView2();readonly Panel head=new Panel();readonly Label loading=new Label();readonly Panel voiceLoadingHost=new Panel();readonly Button voiceAbort=new Button();readonly System.Windows.Forms.Timer wait=new System.Windows.Forms.Timer();bool clicked=false,busy=false,wanted,loaded=false;int attempts=0;public readonly string Action;
- bool voiceEverPacked=false,voiceEnded=false,voiceEverShown=false,voiceScriptInstalled=false,voiceStartPending=false,voiceEndRequested=false,voicePackedLayout=false; int voiceCardRadius=17; DateTime lastVoicePackWrite=DateTime.MinValue;
- int voiceIdlePolls=0;string voicePaletteJson="",voiceStatusJson="";
+ readonly VoiceAttempt voiceAttempt=new VoiceAttempt(); bool voiceEverPacked=false,voiceEnded=false,voiceEverShown=false,voiceScriptInstalled=false,voiceStartPending=false,voiceEndRequested=false,voicePackedLayout=false; int voiceCardRadius=17; DateTime lastVoicePackWrite=DateTime.MinValue;
+ int voiceIdlePolls=0;string voicePaletteJson="",voiceStatusJson="",voiceIssuedUri;
  public bool VoiceEnded{get{return voiceEnded;}}
- public PetContext(MainWindow o,string action,CoreWebView2Environment e,bool display){owner=o;Action=action;env=e;wanted=display;if(!display)Opacity=0;Text=action=="voice"?"Звонок Doter":"Активность Doter";FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;TopMost=true;BackColor=o.palette.SurfaceColor;Size=new Size(action=="voice"?340:360,action=="voice"?150:610);Padding=new Padding(1);head.Dock=DockStyle.Top;head.Height=33;head.BackColor=o.palette.SurfaceColor;head.Paint+=(ss,aa)=>{aa.Graphics.SmoothingMode=SmoothingMode.AntiAlias;using(var f=new Font("Segoe UI",10))using(var b=new SolidBrush(o.palette.InkColor))aa.Graphics.DrawString(action=="voice"?"Звонок":"Активность",f,b,14,7);using(var pen=new Pen(o.palette.Blend(o.palette.InkColor,o.palette.SurfaceColor,.3),1.5f)){pen.StartCap=LineCap.Round;pen.EndCap=LineCap.Round;int x=head.Width-18,y=head.Height/2;aa.Graphics.DrawLine(pen,x-4,y-4,x+4,y+4);aa.Graphics.DrawLine(pen,x+4,y-4,x-4,y+4);}};head.MouseMove+=(ss,aa)=>head.Cursor=aa.X>head.Width-38?Cursors.Hand:Cursors.SizeAll;head.MouseDown+=async(ss,aa)=>{if(aa.X>head.Width-38){if(Action=="activity"){wanted=false;Hide();}else if(Action=="voice")await AbortVoice();else Close();return;}ReleaseCapture();SendMessage(Handle,0xA1,new IntPtr(2),IntPtr.Zero);};loading.Dock=DockStyle.Fill;loading.TextAlign=ContentAlignment.MiddleCenter;loading.Font=new Font("Segoe UI",10);loading.ForeColor=o.palette.InkColor;loading.BackColor=o.palette.SurfaceColor;loading.Text=action=="voice"?"Подключаю звонок…":"Открываю Activity…";web.Dock=DockStyle.Fill;web.Visible=false;web.DefaultBackgroundColor=o.palette.SurfaceColor;Controls.Add(web);
+ public PetContext(MainWindow o,string action,CoreWebView2Environment e,bool display,string initialFailure=null){voiceAttempt.Observe(false,false,initialFailure);owner=o;Action=action;env=e;wanted=display;if(!display)Opacity=0;Text=action=="voice"?"Звонок Doter":"Активность Doter";FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;TopMost=true;BackColor=o.palette.SurfaceColor;Size=new Size(action=="voice"?340:360,action=="voice"?150:610);Padding=new Padding(1);head.Dock=DockStyle.Top;head.Height=33;head.BackColor=o.palette.SurfaceColor;head.Paint+=(ss,aa)=>{aa.Graphics.SmoothingMode=SmoothingMode.AntiAlias;using(var f=new Font("Segoe UI",10))using(var b=new SolidBrush(o.palette.InkColor))aa.Graphics.DrawString(action=="voice"?"Звонок":"Активность",f,b,14,7);using(var pen=new Pen(o.palette.Blend(o.palette.InkColor,o.palette.SurfaceColor,.3),1.5f)){pen.StartCap=LineCap.Round;pen.EndCap=LineCap.Round;int x=head.Width-18,y=head.Height/2;aa.Graphics.DrawLine(pen,x-4,y-4,x+4,y+4);aa.Graphics.DrawLine(pen,x+4,y-4,x-4,y+4);}};head.MouseMove+=(ss,aa)=>head.Cursor=aa.X>head.Width-38?Cursors.Hand:Cursors.SizeAll;head.MouseDown+=async(ss,aa)=>{if(aa.X>head.Width-38){if(Action=="activity"){wanted=false;Hide();}else if(Action=="voice")await AbortVoice();else Close();return;}ReleaseCapture();SendMessage(Handle,0xA1,new IntPtr(2),IntPtr.Zero);};loading.Dock=DockStyle.Fill;loading.TextAlign=ContentAlignment.MiddleCenter;loading.Font=new Font("Segoe UI",10);loading.ForeColor=o.palette.InkColor;loading.BackColor=o.palette.SurfaceColor;loading.Text=action=="voice"?"Подключаю звонок…":"Открываю Activity…";web.Dock=DockStyle.Fill;web.Visible=false;web.DefaultBackgroundColor=o.palette.SurfaceColor;Controls.Add(web);
  if(Action=="voice"){
   voiceLoadingHost.Dock=DockStyle.Fill;voiceLoadingHost.BackColor=o.palette.SurfaceColor;
   voiceAbort.Dock=DockStyle.Bottom;voiceAbort.Height=34;voiceAbort.Text="Завершить звонок";voiceAbort.Font=new Font("Segoe UI",10);voiceAbort.FlatStyle=FlatStyle.Flat;voiceAbort.FlatAppearance.BorderSize=0;voiceAbort.BackColor=Color.FromArgb(180,45,45);voiceAbort.ForeColor=Color.White;voiceAbort.UseVisualStyleBackColor=false;voiceAbort.Click+=async(s2,a2)=>await AbortVoice();
   voiceLoadingHost.Controls.Add(loading);voiceLoadingHost.Controls.Add(voiceAbort);Controls.Add(voiceLoadingHost);
  }else Controls.Add(loading);
- Controls.Add(head);if(Action=="voice")LayoutVoice();Place();RoundContext();Resize+=(ss,aa)=>{if(Action=="voice")LayoutVoice();RoundContext();};Shown+=async(ss,aa)=>{try{await web.EnsureCoreWebView2Async(env);web.CoreWebView2.Settings.IsStatusBarEnabled=false;web.CoreWebView2.PermissionRequested+=(s2,e2)=>{if(e2.PermissionKind==CoreWebView2PermissionKind.Notifications)e2.State=CoreWebView2PermissionState.Deny;};if(Action=="voice"){
+ Controls.Add(head);if(Action=="voice")LayoutVoice();Place();RoundContext();Resize+=(ss,aa)=>{if(Action=="voice")LayoutVoice();RoundContext();};Shown+=async(ss,aa)=>{if(Action=="voice"&&voiceAttempt.Terminal){ShowVoiceFailure();return;}try{await web.EnsureCoreWebView2Async(env);if(IsDisposed||voiceEndRequested)return;web.CoreWebView2.Settings.IsStatusBarEnabled=false;web.CoreWebView2.PermissionRequested+=(s2,e2)=>{if(e2.PermissionKind==CoreWebView2PermissionKind.Notifications)e2.State=CoreWebView2PermissionState.Deny;};if(Action=="voice"){
  web.CoreWebView2.WebMessageReceived+=VoiceContextMessage;
- web.CoreWebView2.NavigationStarting+=(s2,e2)=>{voiceScriptInstalled=false;lastVoicePackWrite=DateTime.MinValue;voicePaletteJson="";HideVoiceContent(clicked?"Восстанавливаю панель звонка…":"Подключаю звонок…");};
- web.CoreWebView2.SourceChanged+=(s2,e2)=>{if(!Exact()){voiceScriptInstalled=false;lastVoicePackWrite=DateTime.MinValue;HideVoiceContent(clicked?"Восстанавливаю панель звонка…":"Подключаю звонок…");}};
- }web.CoreWebView2.Navigate(Url);wait.Interval=180;wait.Tick+=async(s2,a2)=>await Tick();wait.Start();}catch(Exception ex){loading.Text="Не удалось открыть панель";File.WriteAllText(Path.Combine(PortableConfig.Data,"context-error.txt"),ex.GetType().Name);}};}
+ web.CoreWebView2.ProcessFailed+=(s2,e2)=>{if(!IsDisposed&&!voiceEndRequested){voiceAttempt.Timeout();ShowVoiceFailure();}};
+ web.CoreWebView2.NavigationCompleted+=(s2,e2)=>{if(!e2.IsSuccess&&!IsDisposed&&!voiceEndRequested){voiceAttempt.Timeout();ShowVoiceFailure();}};
+ web.CoreWebView2.NavigationStarting+=(s2,e2)=>{if(voiceAttempt.Issued){if(!voiceEndRequested&&!voiceAttempt.Terminal){voiceAttempt.RouteChanged();ShowVoiceFailure();}return;}voiceScriptInstalled=false;lastVoicePackWrite=DateTime.MinValue;voicePaletteJson="";HideVoiceContent(clicked?"Восстанавливаю панель звонка…":"Подключаю звонок…");};
+ web.CoreWebView2.SourceChanged+=(s2,e2)=>{if(voiceAttempt.Issued&&(e2.IsNewDocument||web.Source==null||web.Source.AbsoluteUri!=voiceIssuedUri)){if(!voiceEndRequested&&!voiceAttempt.Terminal){voiceAttempt.RouteChanged();ShowVoiceFailure();}return;}if(!Exact()){voiceScriptInstalled=false;lastVoicePackWrite=DateTime.MinValue;HideVoiceContent(clicked?"Восстанавливаю панель звонка…":"Подключаю звонок…");}};
+ }web.CoreWebView2.Navigate(Url);wait.Interval=180;wait.Tick+=async(s2,a2)=>await Tick();wait.Start();}catch(Exception ex){if(Action=="voice"&&!IsDisposed){voiceAttempt.Timeout();ShowVoiceFailure();}else loading.Text="Не удалось открыть панель";File.WriteAllText(Path.Combine(PortableConfig.Data,"context-error.txt"),ex.GetType().Name);}};}
  void Place(){try{string p=Path.Combine(PortableConfig.Data,"pet-anchor.json");var raw=File.ReadAllText(p);Func<string,int> val=k=>int.Parse(System.Text.RegularExpressions.Regex.Match(raw,"\\\""+k+"\\\"\\s*:\\s*(-?\\d+)").Groups[1].Value);int x=val("x"),y=val("y"),w=val("w"),h=val("h");var a=Screen.FromPoint(new Point(x+w/2,y+h/2)).WorkingArea;int left=x+w/2<a.Left+a.Width/2?x+w+12:x-Width-12;Location=new Point(Math.Max(a.Left+5,Math.Min(left,a.Right-Width-5)),Math.Max(a.Top+5,Math.Min(y+h/2-Height/2,a.Bottom-Height-5)));}catch{var a=Screen.FromPoint(Cursor.Position).WorkingArea;Location=new Point(a.Right-Width-24,a.Bottom-Height-24);}File.WriteAllText(Path.Combine(PortableConfig.Data,"context-position.txt"),Action+" "+Bounds);}
  void RoundContext(){
   int radius=Action=="voice"&&voicePackedLayout?voiceCardRadius:17;
@@ -307,7 +313,7 @@ partial class MainWindow : Form {
  }
  bool Exact(){return web.CoreWebView2!=null&&owner.IsUsageRoute(web.Source);}
  async System.Threading.Tasks.Task Tick(){if(busy||IsDisposed)return;busy=true;try{if(Action=="voice"){await TickVoice();return;}if(++attempts>100){wait.Stop();loading.Text="Панель не открылась. Попробуй ещё раз.";return;}if(!Exact())return;var theme=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"theme.js");if(!clicked){if(File.Exists(theme)){await web.CoreWebView2.ExecuteScriptAsync(owner.palette.Script());if(!Exact())return;await web.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(theme));}string file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,Action+".js");if(!File.Exists(file))return;var r=await web.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(file));if(!Exact()||r!="true")return;clicked=true;}
- if(Action=="activity"){string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"activity-context.js");if(!File.Exists(path))return;string r=await web.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(path));if(Exact()&&r.Contains("\"packed\":true")){Reveal();}}}catch(Exception ex){File.WriteAllText(Path.Combine(PortableConfig.Data,"context-error.txt"),ex.GetType().Name);}finally{busy=false;}}
+ if(Action=="activity"){string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"activity-context.js");if(!File.Exists(path))return;string r=await web.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(path));if(Exact()&&r.Contains("\"packed\":true")){Reveal();}}}catch(Exception ex){if(Action=="voice"&&!IsDisposed&&!voiceEndRequested){voiceAttempt.Timeout();ShowVoiceFailure();}File.WriteAllText(Path.Combine(PortableConfig.Data,"context-error.txt"),ex.GetType().Name);}finally{busy=false;}}
  void HideVoiceContent(string text){
   if(IsDisposed)return;loaded=false;
   web.Visible=false;
@@ -342,47 +348,65 @@ partial class MainWindow : Form {
   if(wanted){if(!voiceEverShown){voiceEverShown=true;Place();Opacity=1;Show();Activate();}else if(!Visible){Place();Opacity=1;Show();}}
   else Hide();
  }
+ void ShowVoiceFailure(){
+  if(IsDisposed||voiceEnded||voiceEndRequested)return;
+  wait.Stop();
+  string text=voiceAttempt.State==VoiceAttempt.Phase.Conflict?
+   PortableConfig.Text("A call is already active. End the other call, close this panel, then try again.","Звонок уже активен. Завершите другой звонок, закройте эту панель и попробуйте снова."):
+   PortableConfig.Text("Could not connect to the call. If another call is open, end it, close this panel, then try again.","Не удалось подключиться к звонку. Если другой звонок открыт, завершите его, закройте эту панель и попробуйте снова.");
+  HideVoiceContent(text);Size=new Size(340,190);voiceAbort.Text=PortableConfig.Text("Close","Закрыть");voiceAbort.Enabled=true;LayoutVoice();RoundContext();if(wanted&&!Visible){Place();Opacity=1;Show();}
+ }
  public void ShowVoice(){
   if(IsDisposed||voiceEnded)return;
   wanted=true;Place();Opacity=1;Show();Activate();
-  if(!wait.Enabled&&web.CoreWebView2!=null){attempts=0;wait.Start();}
+  if(voiceAttempt.Terminal){ShowVoiceFailure();return;}
+  if(!wait.Enabled&&web.CoreWebView2!=null)wait.Start();
  }
  async System.Threading.Tasks.Task AbortVoice(){
   // The native fallback is always available while the real call card is not displayable.
   // This method is reached ONLY from the user's labelled End Call button.
   if(IsDisposed||voiceEnded||voiceEndRequested)return;
-  voiceEndRequested=true;voiceAbort.Enabled=false;loading.Text="Завершаю звонок…";wait.Stop();
+  bool endLocal=voiceAttempt.CanEndLocal&&web.Source!=null&&web.Source.AbsoluteUri==voiceIssuedUri;voiceAttempt.Close();voiceEndRequested=true;voiceAbort.Enabled=false;loading.Text="Завершаю звонок…";wait.Stop();
   try{
    string file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"voice-end-v23.js");
-   if(Exact()&&File.Exists(file)){
-    string ended=await web.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(file));
-    if(ended=="true")await System.Threading.Tasks.Task.Delay(450);
+   if(endLocal&&Exact()&&File.Exists(file)){
+    long deadline=(long)(DateTime.UtcNow-new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)).TotalMilliseconds+650;
+    var end=web.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(file).Replace("__DOTER_VOICE_END_DEADLINE__",deadline.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+    if(await System.Threading.Tasks.Task.WhenAny(end,System.Threading.Tasks.Task.Delay(1000))==end&&await end=="true")await System.Threading.Tasks.Task.Delay(450);
    }
   }catch{}
   // If the exact native hangup cannot be reached, user still has an explicit local connection close.
   // This closes ONLY this PetContext WebView, not the main host or official ChatGPT.
   if(!IsDisposed){voiceEnded=true;Close();}
  }
+ async System.Threading.Tasks.Task<string> VoicePage(string script){
+  var op=web.CoreWebView2.ExecuteScriptAsync(script);
+  if(await System.Threading.Tasks.Task.WhenAny(op,System.Threading.Tasks.Task.Delay(1600))!=op)throw new TimeoutException("Voice UI unavailable");
+  return await op;
+ }
  async System.Threading.Tasks.Task TickVoice(){
-  if(voiceEnded||voiceEndRequested||IsDisposed)return;
-  if(!Exact()){HideVoiceContent(clicked?"Восстанавливаю панель звонка…":"Подключаю звонок…");return;}
+  if(voiceEnded||voiceEndRequested||IsDisposed||voiceAttempt.Terminal)return;
+  if(!Exact()){HideVoiceContent(clicked?"Восстанавливаю панель звонка…":"Подключаю звонок…");if(++attempts>100){voiceAttempt.Timeout();ShowVoiceFailure();}return;}
   // Local theme is applied only on exact current Dot in this voice-only WebView.
   var theme=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"theme.js");
   string palette=owner.palette.Json();
   if(palette!=voicePaletteJson){
    BackColor=owner.palette.SurfaceColor;head.BackColor=owner.palette.SurfaceColor;head.Invalidate();loading.BackColor=owner.palette.SurfaceColor;loading.ForeColor=owner.palette.InkColor;voiceLoadingHost.BackColor=owner.palette.SurfaceColor;try{web.DefaultBackgroundColor=voicePackedLayout?Color.Transparent:owner.palette.SurfaceColor;}catch{}
-   string applied=await web.CoreWebView2.ExecuteScriptAsync(owner.palette.Script());
-   if(!Exact())return;if(applied!="true"&&File.Exists(theme))await web.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(theme));
+   string applied=await VoicePage(owner.palette.Script());
+   if(!Exact()||IsDisposed||voiceAttempt.Terminal)return;if(applied!="true"&&File.Exists(theme))await VoicePage(PortableConfig.Script(theme));
    voicePaletteJson=palette;
   }
   string file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"voice-context-v24.js");
-  if(!File.Exists(file)){HideVoiceContent("Панель звонка недоступна");return;}
+  if(!File.Exists(file)){voiceAttempt.Timeout();ShowVoiceFailure();return;}
   string raw;
-  DateTime packWrite=File.GetLastWriteTimeUtc(file);if(!voiceScriptInstalled||packWrite!=lastVoicePackWrite){raw=await web.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(file));voiceScriptInstalled=true;lastVoicePackWrite=packWrite;}
-  else raw=await web.CoreWebView2.ExecuteScriptAsync("typeof window.__DoterVoicePack==='function'?window.__DoterVoicePack():{packed:false,reason:'script-not-ready'}");
+  DateTime packWrite=File.GetLastWriteTimeUtc(file);if(!voiceScriptInstalled||packWrite!=lastVoicePackWrite){raw=await VoicePage(PortableConfig.Script(file));voiceScriptInstalled=true;lastVoicePackWrite=packWrite;}
+  else raw=await VoicePage("typeof window.__DoterVoicePack==='function'?window.__DoterVoicePack():{packed:false,reason:'script-not-ready'}");
   ReadVoiceStatus(raw);if(voiceEndRequested||IsDisposed)return;
   var result=new System.Web.Script.Serialization.JavaScriptSerializer().DeserializeObject(raw) as System.Collections.Generic.Dictionary<string,object>;
   bool packed=VoiceBool(result,"packed"),active=VoiceBool(result,"activeCandidate"),canStart=VoiceBool(result,"canStart");
+  object failureValue;string failure=result!=null&&result.TryGetValue("failure",out failureValue)?failureValue as string:null;
+  voiceAttempt.Observe(packed,active,failure);
+  if(voiceAttempt.Terminal){ShowVoiceFailure();return;}
   object reason;if(result!=null&&result.TryGetValue("reason",out reason)&&(string)reason=="script-not-ready")voiceScriptInstalled=false;
   if(packed){
    clicked=true;voiceEverPacked=true;voiceIdlePolls=0;attempts=0;wait.Interval=350;
@@ -397,16 +421,24 @@ partial class MainWindow : Form {
   }else voiceIdlePolls=0;
   // Any unresolved active/start state always gets a visible native End control.
   HideVoiceContent(voiceEverPacked?"Восстанавливаю панель звонка…":"Подключаю звонок…");
-  if(clicked){
-   if(!voiceEverPacked&&++attempts>100){loading.Text="Панель звонка пока недоступна";wait.Interval=750;}
-   return; // no retry by automatically clicking Start Call after a confirmed click
+  if(voiceAttempt.Issued){
+   if(++attempts>100){voiceAttempt.Timeout();ShowVoiceFailure();}
+   return;
   }
-  if(++attempts>100){wait.Stop();loading.Text="Не удалось открыть звонок. Попробуй ещё раз.";return;}
-  if(!wanted||active||!canStart||voiceEndRequested)return;
+  if(++attempts>100){voiceAttempt.Timeout();ShowVoiceFailure();return;}
+  if(voiceEndRequested||!voiceAttempt.TryBegin(wanted,active,canStart))return;
   string start=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"voice-start-v22.js");
-  if(!File.Exists(start))return;
-  voiceStartPending=true;
-  try{string started=await web.CoreWebView2.ExecuteScriptAsync(PortableConfig.Script(start));if(started=="true"){clicked=true;attempts=0;}}finally{voiceStartPending=false;}
+  if(!File.Exists(start)){voiceAttempt.Timeout();ShowVoiceFailure();return;}
+  voiceIssuedUri=web.Source==null?null:web.Source.AbsoluteUri;clicked=true;attempts=0;voiceStartPending=true;
+  try{
+   long deadline=(long)(DateTime.UtcNow-new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)).TotalMilliseconds+650;
+   string script=PortableConfig.Script(start).Replace("__DOTER_VOICE_START_DEADLINE__",deadline.ToString(System.Globalization.CultureInfo.InvariantCulture));
+   var issued=web.CoreWebView2.ExecuteScriptAsync(script);
+   string started=await System.Threading.Tasks.Task.WhenAny(issued,System.Threading.Tasks.Task.Delay(1200))==issued?await issued:"timeout";
+   if(IsDisposed||voiceEndRequested)return;
+   voiceAttempt.Ack(started=="true",started=="\"conflict\""?"conflict":started=="\"error\""?"error":null);
+   if(voiceAttempt.Terminal)ShowVoiceFailure();
+  }finally{voiceStartPending=false;}
  }
  protected override bool ShowWithoutActivation {get{return true;}} public void Toggle(){if(wanted){wanted=false;Hide();return;}wanted=true;Place();Opacity=1;Show();Activate();if(!loaded&&attempts>=100&&web.CoreWebView2!=null){attempts=0;clicked=false;loading.Text="Открываю Activity…";web.CoreWebView2.Navigate(Url);wait.Start();}} void Reveal(){if(IsDisposed||!Exact())return;wait.Stop();loaded=true;loading.Visible=false;web.Visible=true;web.BringToFront();head.BringToFront();if(wanted){Place();Opacity=1;Show();Activate();}else Hide();}
  protected override void OnFormClosing(FormClosingEventArgs e){
@@ -415,7 +447,7 @@ partial class MainWindow : Form {
   }
   base.OnFormClosing(e);
  }
- protected override void OnFormClosed(FormClosedEventArgs e){wait.Stop();web.Dispose();base.OnFormClosed(e);}
+ protected override void OnFormClosed(FormClosedEventArgs e){voiceAttempt.Close();wait.Stop();web.Dispose();base.OnFormClosed(e);}
  }
  void TogglePet(){try{using(var ev=EventWaitHandle.OpenExisting("Local\\DoterPortablePetV1Toggle")){ev.Set();return;}}catch(WaitHandleCannotBeOpenedException){}var pet=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Pet","DoterPet.exe");if(File.Exists(pet))Process.Start(pet);}
  void OpenMenu(){if(SettingsBusy)return;if(popover!=null&&!popover.IsDisposed){popover.Close();return;}popover=new ModernMenu(this);var pos=bar.PointToScreen(new Point(controls[0].Right,bar.Height));var area=Screen.FromPoint(pos).WorkingArea;popover.Location=new Point(Math.Max(area.Left,Math.Min(pos.X-popover.Width,area.Right-popover.Width)),Math.Min(pos.Y+3,area.Bottom-popover.Height));popover.Show(this);}
