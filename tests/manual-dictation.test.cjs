@@ -203,6 +203,35 @@ test('manual Dictate bridge accepts one actual idle click; all other controls st
         await invoke('auto-commit',secret,key);assert.equal((await clicks()).filter(c=>c[0]==='Send').length,0);
       }
     });
+    await t.test('first-run sync sends exact approved request once, otherwise preserves draft',async()=>{
+      const syncScript=fs.readFileSync(path.join(__dirname,'../src/Core/pet-sync.js'),'utf8');
+      let n=0,slot;const req='Synthetic explicitly approved pet sync request.';
+      const run=async(action,request=req)=>evalJS('(()=>{const __doterExact=()=>testState.exact;return '+syncScript.replace('__DOTER_SYNC_ACTION__',JSON.stringify(action)).replace('__DOTER_SYNC_SLOT__',JSON.stringify(slot)).replace('__DOTER_SYNC_REQUEST__',JSON.stringify(request)).replace('__DOTER_SYNC_DEADLINE__',String(Date.now()+1200))+';})()');
+      const setup=async(text='',send=button('Send','data-testid="send-button"'))=>{
+        slot='__doterPetSync_'+(++n).toString(16).padStart(32,'0');
+        await markup(composer('<textarea aria-label="Message">'+text+'</textarea>'+mic+send));
+        await evalJS('Object.defineProperty(document,"hasFocus",{configurable:true,value:()=>true});true');
+      };
+      await setup();assert.equal(await run('prepare'),'prepared');assert.deepEqual(await clicks(),[]);
+      assert.equal(await evalJS('document.querySelector("textarea").value'),req);
+      assert.equal(await run('commit'),'sent');assert.equal(await run('commit'),'unavailable');assert.deepEqual(await clicks(),[['Send',false]]);
+      await setup();await markup(composer('<div role="textbox" aria-label="Message" contenteditable="true"></div>'+mic+button('Send','data-testid="send-button"')));
+      slot='__doterPetSync_'+(++n).toString(16).padStart(32,'0');assert.equal(await run('prepare'),'prepared');assert.equal(await run('commit'),'sent');assert.deepEqual(await clicks(),[['Send',false]]);
+      await setup('already written');assert.equal(await run('prepare'),'draft-present');assert.equal(await evalJS('document.querySelector("textarea").value'),'already written');assert.deepEqual(await clicks(),[]);
+      await setup();await evalJS('testState.exact=false');assert.equal(await run('prepare'),'unavailable');assert.equal(await evalJS('document.querySelector("textarea").value'),'');
+      for(const fail of ['route','changed','blur','disabled','ambiguous','attachment','second-editor']){
+        await setup('',fail==='ambiguous'?sendButton+sendButton:button('Send','data-testid="send-button"'));
+        assert.equal(await run('prepare'),'prepared');
+        if(fail==='route')await evalJS('history.pushState(null,"","#pet-sync-other");testState.exact=false');
+        if(fail==='changed')await evalJS('document.querySelector("textarea").value="different"');
+        if(fail==='blur')await evalJS('window.dispatchEvent(new Event("blur"))');
+        if(fail==='disabled')await evalJS('document.querySelector("[data-testid=send-button]").disabled=true');
+        if(fail==='attachment')await evalJS('const a=document.createElement("div");a.dataset.testid="attachment";document.querySelector("form").append(a);true');
+        if(fail==='second-editor')await evalJS('(()=>{const a=document.createElement("textarea");a.setAttribute("aria-label","Message");document.querySelector("form").append(a);return true})()');
+        assert.equal(await run('commit'),'unavailable',fail);assert.deepEqual(await clicks(),[]);
+        if(fail==='route'){await evalJS('history.back();testState.exact=true');await delay(60);}
+      }
+    });
     await t.test('duplicate trusted mic clicks share the pending gesture',async()=>{
       await markup(composer(mic));await click('Dictate');await click('Dictate');
       const id=await ticket();assert.deepEqual(await clicks(),[]);
