@@ -198,12 +198,14 @@ partial class MainWindow {
   if(action.StartsWith("auto-",StringComparison.Ordinal)){
    int colon=action.IndexOf(':');if(colon<0)return "unavailable";
    string command=action.Substring(0,colon),token=action.Substring(colon+1);
-   if(!CanDictate()||SettingsBusy||animating||!HasMainForeground()||!dictationPrefs.AutoSend||!System.Text.RegularExpressions.Regex.IsMatch(token,"^[a-f0-9]{32}$")){
+   if(!System.Text.RegularExpressions.Regex.IsMatch(token,"^[a-f0-9]{32}$"))return "unavailable";
+   if(command=="auto-cancel")return await ExecuteManualBridge(command,token,command=="auto-commit"?ManualDeadline()-400:ManualDeadline());
+   if(!CanDictate()||SettingsBusy||animating||!HasMainForeground()||!dictationPrefs.AutoSend){
     if(command=="auto-stop"&&CanMonitorDictation())return await ReadDictation("stop");
     return "offroute";
    }
-   if(command!="auto-arm"&&command!="auto-stop"&&command!="auto-check")return "unavailable";
-   return await ExecuteManualBridge(command,token,ManualDeadline());
+   if(command!="auto-arm"&&command!="auto-stop"&&command!="auto-check"&&command!="auto-commit")return "unavailable";
+   return await ExecuteManualBridge(command,token,command=="auto-commit"?ManualDeadline()-400:ManualDeadline());
   }
   bool manualStart=action=="manual-start",starting=action=="start"||manualStart;
   // Manual entry is independent of the dormant global shortcut. Once acquired,
@@ -252,6 +254,7 @@ partial class MainWindow {
   DictationSettings.Edit(owner,dictationPrefs,ApplyDictation);
  }
  async Task<bool> EnterSettings(){
+  if(dictation!=null)dictation.CancelAuto();
   if(SettingsBusy||quit||IsDisposed||animating)return false;
   dictationSettingsOpening=true;
   try{
@@ -307,6 +310,7 @@ partial class MainWindow {
  }
  async void ToggleDictation(){
   TraceDictation("WM_HOTKEY: received");
+  if(dictationPress&&dictation!=null)dictation.CancelAuto();
   if(dictation==null||dictationHotkeys==null||dictationHotkeys.CurrentId==0||quit||recoveringVisibility||dictationPress||dictationSettingsVisible||dictationSettingsOpening||dictationClock.ElapsedMilliseconds<dictationHotkeyResumeAt||!Enabled){
    TraceDictation(dictationPress?"WM_HOTKEY: ignored while previous transition is in progress":"WM_HOTKEY: ignored while host unavailable/settings open");
    if(dictationPress)TellDictation(PortableConfig.Text("Dictation is preparing or finishing. Wait for the microphone controls, then press again.","Диктовка запускается или завершается. Дождись кнопок микрофона и нажми снова."));return;

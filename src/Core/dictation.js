@@ -293,15 +293,28 @@
     if (!Number.isSafeInteger(initialPolicyEpoch) || initialPolicyEpoch<0) return 'unavailable';
     let enabled = initialEnabled === true, pending = null, policyEpoch=initialPolicyEpoch, installed=false;
     let auto=null;
-    const invalidate = () => {pending = null;auto=null;};
+    const clearAuto=()=>{if(auto&&auto.observer)auto.observer.disconnect();auto=null;};
+    const invalidate = () => {pending = null;clearAuto();};
     const safeAuto=()=>__doterExact()&&document.visibilityState==='visible'&&document.hasFocus()&&!document.querySelector('[role="alert"],dialog[open],[aria-modal="true"]');
     const autoScope=s=>auto&&s&&s.scope&&(s.scope===auto.initial||auto.anchor.contains(s.scope))&&auto.anchor.isConnected;
     const autoCommand=(action,arg,deadline)=>{
       const probe=()=>evaluate('probe',0,null);
-      if(!Number.isFinite(deadline)||Date.now()>deadline||!safeAuto()||typeof arg!=='string'||!/^[a-f0-9]{32}$/.test(arg)){auto=null;return action==='auto-stop'?evaluate('stop',deadline,null):probe();}
+      if(action==='auto-cancel'){if(auto&&auto.id===arg)clearAuto();return 'cleared';}
+      if(action==='auto-commit'){
+        const s=evaluate('auto-snapshot',0,null);
+        // Commit independently repeats every identity and readiness check.
+        const m=auto&&auto.sample;
+        const valid=auto&&auto.id===arg&&auto.phase==='ready'&&auto.href===location.href&&Date.now()<=auto.until&&Date.now()<=auto.readyUntil&&m&&
+          Number.isFinite(deadline)&&Date.now()<=deadline&&safeAuto()&&autoScope(s)&&s.phase==='idle'&&s.editor===m.editor&&s.send===m.send&&s.text===m.text&&
+          (!auto.observer||!auto.observer.takeRecords().length)&&s.send.isConnected&&!s.send.matches(':disabled')&&!s.send.closest('[aria-disabled="true"],[aria-busy="true"]');
+        if(auto&&auto.id===arg)clearAuto(); // consume only the matching ticket
+        if(!valid)return 'idle';
+        s.send.click();return 'idle'; // synchronously dispatched, no retry
+      }
+      if(!Number.isFinite(deadline)||Date.now()>deadline||!safeAuto()||typeof arg!=='string'||!/^[a-f0-9]{32}$/.test(arg)){clearAuto();return action==='auto-stop'?evaluate('stop',deadline,null):probe();}
       const s=evaluate('auto-snapshot',0,null);
       if(action==='auto-arm'){
-        auto=null;
+        clearAuto();
         if(!s||s.phase!=='idle'||s.text.trim()!==''||!s.scope.parentElement)return 'unavailable';
         const anchor=s.scope.parentElement;
         if(anchor.matches('html,body,main,[role="main"]'))return 'unavailable';
@@ -311,22 +324,27 @@
       const valid=auto&&auto.id===arg&&auto.href===location.href&&Date.now()<=auto.until&&autoScope(s);
       if(action==='auto-stop'){
         const accepted=valid&&auto.phase==='armed'&&s.phase==='recording';
-        if(!accepted)auto=null;
+        if(!accepted)clearAuto();
         const result=evaluate('stop',deadline,null);
-        if(accepted&&result==='stopped'){auto.phase='stopped';auto.until=Date.now()+15000;}else auto=null;
+        if(accepted&&result==='stopped'){auto.phase='stopped';auto.until=Date.now()+15000;}else clearAuto();
         return result;
       }
-      if(!valid){auto=null;return probe();}
+      if(!valid){clearAuto();return probe();}
       if(s.phase==='transcribing'&&(auto.phase==='stopped'||auto.phase==='processing')){auto.phase='processing';return 'transcribing';}
       if(s.phase==='recording'&&auto.phase==='stopped')return 'recording';
-      if(s.phase!=='idle'||auto.phase!=='processing'||typeof s.text!=='string'||!s.text.trim()||s.text.length>20000||s.send.matches(':disabled')||s.send.closest('[aria-disabled="true"],[aria-busy="true"]')||!s.send.isConnected){auto=null;return probe();}
-      if(!auto.sample){auto.sample={editor:s.editor,send:s.send,text:s.text,at:Date.now()};return 'auto-wait';}
-      if(auto.sample.editor!==s.editor||auto.sample.send!==s.send||auto.sample.text!==s.text){auto=null;return probe();}
+      if(s.phase!=='idle'||auto.phase!=='processing'||typeof s.text!=='string'||!s.text.trim()||s.text.length>20000||s.send.matches(':disabled')||s.send.closest('[aria-disabled="true"],[aria-busy="true"]')||!s.send.isConnected){clearAuto();return probe();}
+      if(!auto.sample){
+        auto.sample={editor:s.editor,send:s.send,text:s.text,at:Date.now()};
+        const observed=auto;
+        auto.observer=new MutationObserver(()=>{if(auto===observed)clearAuto();});
+        auto.observer.observe(s.editor,{subtree:true,childList:true,characterData:true,attributes:true});
+        return 'auto-wait';
+      }
+      if(auto.sample.editor!==s.editor||auto.sample.send!==s.send||auto.sample.text!==s.text){clearAuto();return probe();}
       if(Date.now()-auto.sample.at<500)return 'auto-wait';
-      // Consume before click: no retries, even if the click has no visible ACK.
-      auto=null;
-      if(safeAuto()&&Date.now()<=deadline&&s.send.isConnected&&!s.send.matches(':disabled'))s.send.click();
-      return 'idle';
+      // Prepare only. A second native dispatch must still authorize this token.
+      auto.phase='ready';auto.readyUntil=Date.now()+650;
+      return 'auto-ready';
     };
     function fresh(ticket) {
       return !!pending && pending.ticket === ticket && pending.generation===policyEpoch && pending.href === location.href &&
@@ -335,7 +353,7 @@
     }
     function command(key, action, arg, deadline) {
       if (key !== secret || !installed || typeof __doterExact !== 'function') return 'unavailable';
-      if (['auto-arm','auto-stop','auto-check'].includes(action))return autoCommand(action,arg,deadline);
+      if (['auto-arm','auto-stop','auto-check','auto-commit','auto-cancel'].includes(action))return autoCommand(action,arg,deadline);
       if (action === 'configure') {
         if (!__doterExact() || !Number.isFinite(deadline) || Date.now()>deadline || !arg ||
             typeof arg.enabled!=='boolean' || !Number.isSafeInteger(arg.generation) || arg.generation<policyEpoch)
@@ -368,10 +386,10 @@
     window.addEventListener('popstate',invalidate,true);
     window.addEventListener('hashchange',invalidate,true);
     if (window.navigation) window.navigation.addEventListener('navigate',invalidate);
-    for(const event of ['beforeinput','input','paste','drop','pointerdown','compositionstart'])window.addEventListener(event,e=>{if(e.isTrusted)auto=null;},true);
-    window.addEventListener('keydown',e=>{if(e.isTrusted&&!['Control','Alt','Shift','Meta'].includes(e.key))auto=null;},true);
+    for(const event of ['beforeinput','input','paste','drop','pointerdown','compositionstart'])window.addEventListener(event,e=>{if(e.isTrusted||auto&&auto.sample)clearAuto();},true);
+    window.addEventListener('keydown',e=>{if(e.isTrusted&&!['Control','Alt','Shift','Meta'].includes(e.key))clearAuto();},true);
     window.addEventListener('click',event=>{
-      if(event.isTrusted)auto=null;
+      if(event.isTrusted)clearAuto();
       if (!enabled || event.isTrusted !== true || !__doterExact()) return;
       if (!event.cancelable || event.defaultPrevented || event.button!==0) { invalidate(); return; }
       const target = evaluate('target',0,null);

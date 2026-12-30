@@ -128,8 +128,9 @@ test('manual Dictate bridge accepts one actual idle click; all other controls st
       assert.equal(await arm(),'armed');await swap(recording);assert.equal(await stopAuto(),'stopped');
       await swap(processing);assert.equal(await poll(),'transcribing');await swap(idle('new synthetic text'));
       assert.equal(await poll(),'auto-wait');await new Promise(r=>setTimeout(r,550));
-      assert.equal(await poll(),'idle');assert.deepEqual(await clicks(),[['Stop dictation',false],['Send',false]]);
-      await poll();assert.equal((await clicks()).filter(c=>c[0]==='Send').length,1);
+      assert.equal(await poll(),'auto-ready');assert.deepEqual(await clicks(),[['Stop dictation',false]]);
+      assert.equal(await invoke('auto-commit',secret,key),'idle');assert.deepEqual(await clicks(),[['Stop dictation',false],['Send',false]]);
+      await invoke('auto-commit',secret,key);await poll();assert.equal((await clicks()).filter(c=>c[0]==='Send').length,1);
       await markup(idle('existing draft'));assert.equal(await arm(),'unavailable');
       await swap(recording);await stopAuto();await swap(processing);await poll();await swap(idle('should stay'));await poll();
       assert.equal((await clicks()).filter(c=>c[0]==='Send').length,0);
@@ -151,6 +152,22 @@ test('manual Dictate bridge accepts one actual idle click; all other controls st
       await markup(idle(''));assert.equal(await arm(),'armed');await swap(recording);await stopAuto();await swap(processing);await poll();await swap(idle('disabled'));
       await evalJS('document.querySelector("[data-testid=send-button]").disabled=true');await poll();
       assert.equal((await clicks()).filter(c=>c[0]==='Send').length,0);
+      async function ready(){
+        await markup(idle(''));assert.equal(await arm(),'armed');await swap(recording);await stopAuto();await swap(processing);await poll();await swap(idle('pending'));
+        assert.equal(await poll(),'auto-wait');await new Promise(r=>setTimeout(r,550));assert.equal(await poll(),'auto-ready');
+        assert.equal((await clicks()).filter(c=>c[0]==='Send').length,0);
+      }
+      for(const action of ['cancel','blur','nav','change','expired']){
+        await ready();
+        if(action==='cancel')await invoke('auto-cancel',secret,key);
+        if(action==='blur')await evalJS('window.dispatchEvent(new Event("blur"))');
+        if(action==='nav'){await evalJS('history.pushState(null,"","#auto-test")');await delay(60);await evalJS('history.back()');await delay(60);}
+        if(action==='change')await evalJS('const e=document.querySelector("textarea");e.appendChild(document.createTextNode("temporary"));e.lastChild.remove();true');
+        await invoke('auto-commit',secret,key,action==='expired'?Date.now()-1:Date.now()+650);
+        assert.equal((await clicks()).filter(c=>c[0]==='Send').length,0,action);
+      }
+      await ready();await invoke('auto-commit',secret,'2'.repeat(32));assert.equal((await clicks()).filter(c=>c[0]==='Send').length,0);
+      await invoke('auto-cancel',secret,key);await invoke('auto-commit',secret,key);assert.equal((await clicks()).filter(c=>c[0]==='Send').length,0);
     });
     await t.test('duplicate trusted mic clicks share the pending gesture',async()=>{
       await markup(composer(mic));await click('Dictate');await click('Dictate');

@@ -34,18 +34,41 @@ class DictationTests {
  }
  static async Task Sessions(){
   Expect(!new DictationSettings().AutoSend,"automatic send defaults OFF");
-  var auto=new Fixture();auto.prefs.AutoSend=true;int arms=0,stops=0,polls=0;
+  var auto=new Fixture();auto.prefs.AutoSend=true;int arms=0,stops=0,polls=0,commits=0;
   auto.custom=x=>{
    if(x.StartsWith("auto-arm:")){arms++;return Task.FromResult("armed");}
    if(x.StartsWith("auto-stop:")){stops++;return Task.FromResult("stopped");}
-   if(x.StartsWith("auto-check:")){polls++;return Task.FromResult(polls==1?"transcribing":"idle");}
+   if(x.StartsWith("auto-check:")){polls++;return Task.FromResult(polls==1?"transcribing":"auto-ready");}
+   if(x.StartsWith("auto-commit:")){commits++;return Task.FromResult("idle");}
    if(x=="start"){auto.state="recording";return Task.FromResult("started");}
    return Task.FromResult(auto.state);
   };
   await auto.Toggle();await auto.Toggle();await auto.session.Check();await auto.session.Check();
-  Expect(arms==1&&stops==1&&polls==2&&!auto.session.Active,"opt-in second hotkey alone authorizes guarded auto-check");
+  Expect(arms==1&&stops==1&&polls==2&&commits==1&&!auto.session.Active,"opt-in second hotkey alone authorizes guarded auto-check");
   auto=new Fixture();auto.prefs.AutoSend=true;auto.custom=x=>{if(x.StartsWith("auto-"))throw new Exception("manual start must not arm");if(x=="manual-start"){auto.state="recording";return Task.FromResult("started");}return Task.FromResult(auto.state);};
   await auto.session.StartManual(auto.prefs);Expect(auto.session.Active,"manual Dictate does not arm send");
+  foreach(string cancelKind in new[]{"hide","settings","visibility","repeat"}){
+   var pendingAuto=new Fixture();pendingAuto.prefs.AutoSend=true;
+   var pendingPrepare=new TaskCompletionSource<string>();int prepareCalls=0,commitCalls=0,cancels=0;
+   pendingAuto.custom=x=>{
+    if(x.StartsWith("auto-arm:"))return Task.FromResult("armed");
+    if(x.StartsWith("auto-stop:"))return Task.FromResult("stopped");
+    if(x.StartsWith("auto-cancel:")){cancels++;return Task.FromResult("cleared");}
+    if(x.StartsWith("auto-commit:")){commitCalls++;return Task.FromResult("idle");}
+    if(x.StartsWith("auto-check:"))return ++prepareCalls==1?Task.FromResult("transcribing"):pendingPrepare.Task;
+    if(x=="start"){pendingAuto.state="recording";return Task.FromResult("started");}
+    if(x=="probe")return Task.FromResult(pendingAuto.state);
+    throw new Exception(x);
+   };
+   await pendingAuto.Toggle();await pendingAuto.Toggle();await pendingAuto.session.Check();
+   Task inFlight=pendingAuto.session.Check();
+   if(cancelKind=="hide")Expect(!await pendingAuto.session.BeforeHide(),"pending prepare blocks immediate hide");
+   if(cancelKind=="settings")Expect(!await pendingAuto.session.TrySettings(),"pending prepare blocks settings");
+   if(cancelKind=="visibility")pendingAuto.session.RequestVisibilityRecovery();
+   if(cancelKind=="repeat")await pendingAuto.Toggle();
+   pendingPrepare.SetResult("auto-ready");await inFlight;
+   Expect(commitCalls==0&&cancels==1,"cancelled pending prepare cannot commit: "+cancelKind);
+  }
   var settle=new Fixture();var delay=new TaskCompletionSource<int>();
   settle.waitOverride=ms=>{Expect(ms==250,"only Discord start waits 250 ms");return delay.Task;};
   var settlingStart=settle.Toggle();Expect(settle.lease.held==1&&settle.starts==0&&!settlingStart.IsCompleted,"key held before recording begins");

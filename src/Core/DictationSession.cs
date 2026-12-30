@@ -16,9 +16,15 @@ internal sealed class DictationSession {
  internal bool Active{get;private set;}
  internal bool Busy{get;private set;}
  bool finishing, startPending, uncertainRecorder, transcribing, recoveryRequested;
- internal void RequestVisibilityRecovery(){recoveryRequested=true;autoTicket=null;autoStop=false;}
+ internal void RequestVisibilityRecovery(){recoveryRequested=true;CancelAuto();}
  internal bool NeedsVisibility{get{return Active||Busy||startPending||uncertainRecorder;}}
  string autoTicket;bool autoStop;
+ internal void CancelAuto(){
+  var token=autoTicket;autoTicket=null;autoStop=false;
+  if(token!=null)CancelPageAuto(token);
+ }
+ async void CancelPageAuto(string token){try{await Read("auto-cancel:"+token);}catch{}}
+
  int epoch;
  long started,finishAt,unknownSince=-1;
  internal DictationSession(Func<string,Task<string>> page,Func<bool> eligible,Func<IDictationHold> makeHold,Action<string> notice,Func<long> now,Func<int,Task> wait=null,Action<string> trace=null){
@@ -29,7 +35,7 @@ internal sealed class DictationSession {
  void ReleaseHold(){var old=hold;hold=null;if(old!=null){trace("Discord: key release requested");old.Dispose();}}
  void MarkTranscribing(){if(!transcribing){trace("Recorder: transcribing");transcribing=true;finishAt=now();}finishing=true;startPending=false;Active=true;ReleaseHold();}
  internal void Reset(bool warn){
-  bool uncertain=(Active||startPending)&&!transcribing;bool persist=warn&&(uncertain||uncertainRecorder);recoveryRequested=false;autoTicket=null;autoStop=false;epoch++;Active=false;Busy=false;finishing=false;startPending=false;uncertainRecorder=persist;transcribing=false;unknownSince=-1;
+  bool uncertain=(Active||startPending)&&!transcribing;bool persist=warn&&(uncertain||uncertainRecorder);recoveryRequested=false;CancelAuto();epoch++;Active=false;Busy=false;finishing=false;startPending=false;uncertainRecorder=persist;transcribing=false;unknownSince=-1;
   ReleaseHold();
   if(warn&&uncertain)notice(L("Recording may still be active. The key release was requested; check Doter and Discord before speaking.","Запись может ещё идти. Отпускание клавиши запрошено. Проверь Doter и Discord, прежде чем говорить."));
  }
@@ -56,7 +62,7 @@ internal sealed class DictationSession {
  // already claimed the exact user gesture; this uses the same lease/state.
  internal Task StartManual(DictationSettings settings){return Operate(settings,true);}
  async Task Operate(DictationSettings settings,bool manual){
-  if(Busy||!eligible()||(manual&&(Active||!settings.Discord)))return;int ticket=epoch;Busy=true;
+  if(Busy){CancelAuto();return;}if(!eligible()||(manual&&(Active||!settings.Discord)))return;int ticket=epoch;Busy=true;
   try{
    if(Active)Pulse();
    string state=await Read("probe");if(!Valid(ticket))return;
@@ -71,10 +77,10 @@ internal sealed class DictationSession {
     // A finish click only transcribes. A missing ACK is ambiguous, not a license
     // to click again. No second stop is dispatched during this finish transition.
     if(!Pulse()){notice(L("Discord key status is unknown; finishing dictation.","Статус клавиши Discord неизвестен. Завершаю диктовку."));await FinishBounded(ticket);return;}
-    bool attemptAuto=autoTicket!=null&&settings.AutoSend&&!manual;
-    string action=await Read(attemptAuto?"auto-stop:"+autoTicket:"stop");if(!Valid(ticket))return;
-    autoStop=attemptAuto&&action=="stopped";
-    if(!autoStop)autoTicket=null;
+    string token=autoTicket;bool attemptAuto=token!=null&&settings.AutoSend&&!manual;
+    string action=await Read(attemptAuto?"auto-stop:"+token:"stop");if(!Valid(ticket))return;
+    autoStop=attemptAuto&&token==autoTicket&&action=="stopped";
+    if(!autoStop)CancelAuto();
     if(action=="stopped"||action=="timeout"){finishing=true;finishAt=now();Pulse();return;}
     Pulse();notice(L("Use the dictation stop control in Doter to finish; no message was sent.","Заверши диктовку кнопкой остановки в Doter. Сообщение не отправлено."));return;
    }
@@ -101,8 +107,9 @@ internal sealed class DictationSession {
    if(!Pulse()){Reset(false);notice(L("Discord key hold was lost before recording. Dictation was not started.","Удержание клавиши Discord потеряно до записи. Диктовка не началась."));return;}
    if(settings.AutoSend&&!manual){
     var proposed=Guid.NewGuid().ToString("N");
+    autoTicket=proposed;
     string armed=await Read("auto-arm:"+proposed);if(!Valid(ticket))return;
-    if(armed=="armed"&&!recoveryRequested)autoTicket=proposed;
+    if(armed!="armed"||recoveryRequested||autoTicket!=proposed)CancelAuto();
     if(recoveryRequested){Reset(false);return;}
     if(!Pulse()){Reset(false);return;}
    }
@@ -136,8 +143,24 @@ internal sealed class DictationSession {
   if(!eligible()){Reset(true);return;}
   int ticket=epoch;Busy=true;
   try{
-   if(!Pulse()){autoStop=false;autoTicket=null;}string state=await Read(autoStop&&autoTicket!=null?"auto-check:"+autoTicket:"probe");if(!Valid(ticket))return;
-   if(state=="timeout"||state=="unavailable"||state=="offroute"){autoStop=false;autoTicket=null;}
+   if(!Pulse())CancelAuto();
+   string preparedToken=autoStop?autoTicket:null;
+   string state=await Read(preparedToken!=null?"auto-check:"+preparedToken:"probe");if(!Valid(ticket))return;
+   if(state=="auto-ready"){
+    // Prepare is read-only. Cancel (including a denied hide/settings request)
+    // can arrive while waiting; only the still-current ticket may commit.
+    if(preparedToken==null||preparedToken!=autoTicket||!autoStop||recoveryRequested||!transcribing||now()-finishAt>=DraftLimitMs||!Pulse()){
+     CancelAuto();return;
+    }
+    // Linearization boundary: the native UI authorizes one commit dispatch.
+    // Later cancellation can invalidate the JS token but cannot recall a
+    // synchronous Send that already executed.
+    state=await Read("auto-commit:"+preparedToken);
+    if(!Valid(ticket))return;
+    CancelAuto();
+    if(state=="idle"){Reset(false);return;}
+   }
+   if(state=="timeout"||state=="unavailable"||state=="offroute")CancelAuto();
    if(state=="auto-wait"){if(now()-finishAt>=DraftLimitMs)ReleaseUncertain();return;}
    if(Ended(state)){Reset(false);return;}
    if(transcribing&&state=="recording"){RecorderReappeared();return;}
@@ -165,7 +188,7 @@ internal sealed class DictationSession {
  // interpreting startup/transcription/unknown controls as a ready recorder.
  async Task<bool> FinishBounded(int ticket){
   if(ticket!=epoch)return false;
-  autoTicket=null;autoStop=false;
+  CancelAuto();
   bool known=false,attempted=finishing;
   long began=now();
   try{
@@ -190,6 +213,7 @@ internal sealed class DictationSession {
  // Preference editing never clicks the recorder, transcribes audio or starts
  // a fresh lease. Let an in-flight recording finish using its existing policy.
  internal async Task<bool> TrySettings(){
+  CancelAuto();
   if(Active||Busy||startPending||hold!=null)return false;
   if(!uncertainRecorder)return true;
   int ticket=epoch;Busy=true;
@@ -200,7 +224,7 @@ internal sealed class DictationSession {
   }finally{if(ticket==epoch)Busy=false;}
  }
  internal async Task<bool> BeforeHide(){
-  autoTicket=null;autoStop=false;
+  CancelAuto();
   if(startPending||Busy){
    notice(L("Wait until dictation has finished changing state before hiding Doter.","Дождись завершения запуска или обработки диктовки, прежде чем скрывать Doter."));return false;
   }
