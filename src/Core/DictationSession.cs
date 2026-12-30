@@ -19,6 +19,7 @@ internal sealed class DictationSession {
  internal void RequestVisibilityRecovery(){recoveryRequested=true;CancelAuto();}
  internal bool NeedsVisibility{get{return Active||Busy||startPending||uncertainRecorder;}}
  string autoTicket;bool autoStop;
+ internal bool AutoSendPending{get{return autoStop&&autoTicket!=null;}}
  internal void CancelAuto(){
   var token=autoTicket;autoTicket=null;autoStop=false;
   if(token!=null)CancelPageAuto(token);

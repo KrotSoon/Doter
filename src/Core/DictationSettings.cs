@@ -11,6 +11,13 @@ using System.Web.Script.Serialization;
 internal sealed class DictationHotkeys : IDisposable {
  public enum Result { Applied, AppliedOldReleaseFailed, Conflict, SaveFailed, SaveFailedReleaseUnconfirmed, Invalid }
  internal enum Gate { Ready, Route, Hidden, Keys, Busy, Foreground }
+ // Host input gate, before any activation or asynchronous readiness polling.
+ // An acknowledged auto-stop makes the next shortcut a cancellation, never
+ // a queued recording start. A pre-stop session still accepts its second press.
+ internal static bool ConsumePendingAutoShortcut(bool autoSendPending,Action cancel){
+  if(!autoSendPending)return false;
+  cancel();return true;
+ }
  internal static Gate CheckGate(bool route,bool shown,bool held,bool busy,bool foreground){
   if(!route)return Gate.Route;if(!shown)return Gate.Hidden;if(held)return Gate.Keys;
   if(busy)return Gate.Busy;if(!foreground)return Gate.Foreground;return Gate.Ready;

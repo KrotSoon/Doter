@@ -34,6 +34,9 @@ class DictationTests {
  }
  static async Task Sessions(){
   Expect(!new DictationSettings().AutoSend,"automatic send defaults OFF");
+  int hostCancels=0;
+  Expect(!DictationHotkeys.ConsumePendingAutoShortcut(false,()=>hostCancels++)&&hostCancels==0,"host gate leaves regular and second shortcut alone");
+  Expect(DictationHotkeys.ConsumePendingAutoShortcut(true,()=>hostCancels++)&&hostCancels==1,"host gate consumes pending third shortcut before queuing");
   var auto=new Fixture();auto.prefs.AutoSend=true;int arms=0,stops=0,polls=0,commits=0;
   auto.custom=x=>{
    if(x.StartsWith("auto-arm:")){arms++;return Task.FromResult("armed");}
@@ -65,7 +68,11 @@ class DictationTests {
    if(cancelKind=="hide")Expect(!await pendingAuto.session.BeforeHide(),"pending prepare blocks immediate hide");
    if(cancelKind=="settings")Expect(!await pendingAuto.session.TrySettings(),"pending prepare blocks settings");
    if(cancelKind=="visibility")pendingAuto.session.RequestVisibilityRecovery();
-   if(cancelKind=="repeat")await pendingAuto.Toggle();
+   if(cancelKind=="repeat"){
+    int hostStarts=0;
+    if(!DictationHotkeys.ConsumePendingAutoShortcut(pendingAuto.session.AutoSendPending,pendingAuto.session.CancelAuto))hostStarts++;
+    Expect(hostStarts==0&&!pendingAuto.session.AutoSendPending,"real host decision consumes third shortcut synchronously during timer Check");
+   }
    pendingPrepare.SetResult("auto-ready");await inFlight;
    Expect(commitCalls==0&&cancels==1,"cancelled pending prepare cannot commit: "+cancelKind);
   }

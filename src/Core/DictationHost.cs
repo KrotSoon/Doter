@@ -310,6 +310,10 @@ partial class MainWindow {
  }
  async void ToggleDictation(){
   TraceDictation("WM_HOTKEY: received");
+  if(dictation!=null&&DictationHotkeys.ConsumePendingAutoShortcut(dictation.AutoSendPending,dictation.CancelAuto)){
+   TraceDictation("WM_HOTKEY: pending auto-send cancelled; shortcut consumed");
+   TellDictation(PortableConfig.Text("Automatic sending cancelled. Review the draft.","Автоотправка отменена. Проверьте черновик."));return;
+  }
   if(dictationPress&&dictation!=null)dictation.CancelAuto();
   if(dictation==null||dictationHotkeys==null||dictationHotkeys.CurrentId==0||quit||recoveringVisibility||dictationPress||dictationSettingsVisible||dictationSettingsOpening||dictationClock.ElapsedMilliseconds<dictationHotkeyResumeAt||!Enabled){
    TraceDictation(dictationPress?"WM_HOTKEY: ignored while previous transition is in progress":"WM_HOTKEY: ignored while host unavailable/settings open");
