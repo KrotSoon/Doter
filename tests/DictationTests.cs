@@ -16,9 +16,9 @@ class DictationTests {
  class Fixture {
   internal string state="idle";internal int starts,stops,warnings;internal long clock;internal bool eligible=true;
   internal readonly Lease lease=new Lease();internal readonly DictationSession session;
-  internal Func<string,Task<string>> custom; internal Func<int,Task> waitOverride;
+  internal Func<string,Task<string>> custom; internal Func<int,Task> waitOverride; internal Func<DiscordPresence> presence=()=>DiscordPresence.Running;
   internal readonly DictationSettings prefs=new DictationSettings{Enabled=true,Discord=true};
-  internal Fixture(){session=new DictationSession(Read,()=>eligible,()=>lease,x=>warnings++,()=>clock,ms=>{clock+=ms;return waitOverride==null?Task.FromResult(0):waitOverride(ms);});}
+  internal Fixture(){session=new DictationSession(Read,()=>eligible,()=>lease,x=>warnings++,()=>clock,ms=>{clock+=ms;return waitOverride==null?Task.FromResult(0):waitOverride(ms);},null,()=>presence());}
   Task<string> Read(string op){
    if(custom!=null)return custom(op);
    if(op=="probe")return Task.FromResult(state);
@@ -70,8 +70,28 @@ class DictationTests {
   attempt.RouteChanged();attempt.Observe(true,true,null);Expect(attempt.State==VoiceAttempt.Phase.Unavailable&&!attempt.CanEndLocal,"post-dispatch navigation before ACK revokes ownership");
   attempt=new VoiceAttempt();attempt.Timeout();Expect(attempt.State==VoiceAttempt.Phase.Unavailable&&!attempt.TryBegin(true,false,true),"unavailable initial UI is terminal");
  }
+ static async Task OfflineDiscord(){
+  var f=new Fixture();f.presence=()=>DiscordPresence.Absent;f.lease.allowed=false;
+  await f.Toggle();Expect(f.starts==1&&f.session.Active&&f.lease.held==0&&f.warnings==1,"offline Discord starts hotkey dictation without acquiring F13");
+  await f.Toggle();await f.session.Check();Expect(f.stops==1&&!f.session.Active&&f.lease.disposed==0,"offline Discord stops normally without a lease");
+  f=new Fixture();f.presence=()=>DiscordPresence.Absent;await f.session.StartManual(f.prefs);Expect(f.session.Active&&f.starts==1&&f.lease.held==0&&f.warnings==1,"offline Discord manual microphone works without key hold");
+  f=new Fixture();f.presence=()=>DiscordPresence.Unknown;await f.Toggle();Expect(f.starts==0&&f.warnings==1&&f.lease.held==0,"unknown Discord state refuses unattended bypass");
+  f=new Fixture();int reads=0;f.presence=()=>++reads==1?DiscordPresence.Absent:DiscordPresence.Running;await f.Toggle();Expect(f.starts==0&&!f.session.Active&&f.warnings==1&&f.lease.held==0,"Discord appears before recorder start: abort without key input");
+  f=new Fixture();DiscordPresence status=DiscordPresence.Absent;f.presence=()=>status;await f.Toggle();status=DiscordPresence.Running;await f.session.Check();Expect(f.stops==1&&!f.session.Active&&f.warnings==2&&f.lease.held==0,"Discord appears during offline dictation: finish safely, never claim mute");
+  f=new Fixture();f.presence=()=>DiscordPresence.Absent;f.prefs.AutoSend=true;int arms=0,stops=0,commits=0,polls=0;
+  f.custom=x=>{
+   if(x.StartsWith("auto-arm:")){arms++;return Task.FromResult("armed");}
+   if(x.StartsWith("auto-stop:")){stops++;return Task.FromResult("stopped");}
+   if(x.StartsWith("auto-check:"))return Task.FromResult(++polls==1?"transcribing":"auto-ready");
+   if(x.StartsWith("auto-commit:")){commits++;return Task.FromResult("idle");}
+   if(x=="start"){f.state="recording";return Task.FromResult("started");}
+   return Task.FromResult(f.state);
+  };
+  await f.Toggle();await f.Toggle();await f.session.Check();await f.session.Check();
+  Expect(arms==1&&stops==1&&commits==1&&f.lease.held==0&&!f.session.Active,"offline Discord preserves opt-in guarded auto-send");
+ }
  static async Task Sessions(){
-  VoiceAttempts();
+  VoiceAttempts();await OfflineDiscord();
   string diagnosticReason;
   Expect(DictationAutoDiagnostics.Parse("unavailable|ANCHOR_TOO_BROAD",out diagnosticReason)=="unavailable"&&diagnosticReason=="ANCHOR_TOO_BROAD","host parses a fixed diagnostic reason");
   Expect(DictationAutoDiagnostics.Parse("idle|PRIVATE synthetic text",out diagnosticReason)=="unavailable"&&diagnosticReason=="INVALID_RESPONSE","host rejects arbitrary page data from diagnostics");

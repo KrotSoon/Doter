@@ -6,6 +6,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
+internal enum DiscordPresence { Absent, Running, Unknown }
+
 internal interface IDictationHold : IDisposable {
  Task<bool> Start(int key);
  bool Pulse();
@@ -159,14 +161,18 @@ internal sealed class DiscordHold : IDictationHold {
   if(down(key))names.Add(((Keys)key).ToString());
   return String.Join(" + ",names);
  }
- static bool DiscordRunning(){
-  int session;using(var self=Process.GetCurrentProcess())session=self.SessionId;
+ internal static DiscordPresence CurrentPresence(){
+  int session;try{using(var self=Process.GetCurrentProcess())session=self.SessionId;}catch{return DiscordPresence.Unknown;}
+  bool uncertain=false;
   foreach(string name in DiscordNames){
-   bool found=false;foreach(var p in Process.GetProcessesByName(name)){using(p){try{if(p.SessionId==session)found=true;}catch{}}}
-   if(found)return true;
+   Process[] processes;try{processes=Process.GetProcessesByName(name);}catch{uncertain=true;continue;}
+   bool found=false;
+   foreach(var p in processes){using(p){try{if(p.SessionId==session)found=true;}catch{uncertain=true;}}}
+   if(found)return DiscordPresence.Running;
   }
-  return false;
+  return uncertain?DiscordPresence.Unknown:DiscordPresence.Absent;
  }
+ static bool DiscordRunning(){return CurrentPresence()==DiscordPresence.Running;}
  internal static int Helper(string[] args){
   int key;if(args.Length!=2||!int.TryParse(args[1],out key)||!Allowed(key)||!Console.IsInputRedirected||!Console.IsOutputRedirected)return 2;
   try{using(var input=new StreamReader(Console.OpenStandardInput()))return RunLease(input,Console.Out,key,DiscordRunning,Down,ModifiersDown,Send,2000,120000);}

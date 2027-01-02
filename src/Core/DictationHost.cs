@@ -54,7 +54,7 @@ partial class MainWindow {
  void SetupDictation(){
   dictationPrefs=DictationSettings.Load(DictationPath);
   dictationHotkeys=new DictationHotkeys(dictationPrefs,(id,p)=>RegisterHotKey(Handle,id,(uint)(p.Modifiers|0x4000),(uint)p.Key),id=>IsHandleCreated&&UnregisterHotKey(Handle,id));
-  dictation=new DictationSession(ReadDictation,CanMonitorDictation,()=>new DiscordHold(),TellDictation,()=>dictationClock.ElapsedMilliseconds,null,TraceDictation);
+  dictation=new DictationSession(ReadDictation,CanMonitorDictation,()=>new DiscordHold(),TellDictation,()=>dictationClock.ElapsedMilliseconds,null,TraceDictation,DiscordHold.CurrentPresence);
   dictationMonitor.Tick+=async(s,e)=>{if(dictation!=null)await dictation.Check();};
   dictationMonitor.Start();
   Shown+=(s,e)=>{if(!dictationHotkeys.Start())TellDictation(PortableConfig.Text("Dictation shortcut is unavailable. Choose another in Settings.","Сочетание для диктовки занято. Выбери другое в настройках."));};

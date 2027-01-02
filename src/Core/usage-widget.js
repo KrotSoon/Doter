@@ -30,7 +30,7 @@
     hidden=[];targetMetadata=[];slot?.remove();slot=null;rows=[];tip=null;
     document.getElementById(STYLE)?.remove();
   };
-  const dispose=()=>{clearInterval(tick);clean();};
+  const dispose=()=>{document.removeEventListener('visibilitychange',visibility);clearInterval(tick);tick=0;clean();};
   const styleText=`
     [${HIDDEN}]{display:none!important;}
     #${ID}{position:relative;display:inline-flex!important;flex:0 0 84px;width:84px;min-width:84px;height:32px;align-self:center;justify-content:center;align-items:center;gap:6px;box-sizing:border-box;padding:2px 3px;margin:0 2px;background:var(--doter-surface,var(--main-surface-primary));color:var(--color-usage-meter-fill,var(--app-color-text-foreground-secondary,var(--text-secondary)));font-family:inherit;font-size:10px;font-weight:500;line-height:1;font-variant-numeric:tabular-nums;outline:none;border-radius:8px;z-index:2;cursor:default;}
@@ -132,8 +132,15 @@
     status=widgetStatus();
     return status;
   };
-  window.__DoterApplyUsage=value=>{data=value&&typeof value==='object'?value:null;return ensure();};
+  const visibility=()=>{
+    clearInterval(tick);tick=0;
+    if(document.hidden)return;
+    tick=setInterval(ensure,1200);
+    ensure();
+  };
+  window.__DoterApplyUsage=value=>{data=value&&typeof value==='object'?value:null;return document.hidden?status:ensure();};
   window.__DoterUsageDispose=dispose;
-  tick=setInterval(ensure,1200);
-  return ensure();
+  document.addEventListener('visibilitychange',visibility);
+  visibility();
+  return status;
 })()

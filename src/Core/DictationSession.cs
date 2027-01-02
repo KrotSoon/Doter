@@ -12,6 +12,8 @@ internal sealed class DictationSession {
  readonly Func<long> now;
  readonly Func<int,Task> wait;
  readonly Action<string> trace;
+ readonly Func<DiscordPresence> discordPresence;
+ bool offlineDiscordBypass;
  IDictationHold hold;
  internal bool Active{get;private set;}
  internal bool Busy{get;private set;}
@@ -28,15 +30,18 @@ internal sealed class DictationSession {
 
  int epoch;
  long started,finishAt,unknownSince=-1;
- internal DictationSession(Func<string,Task<string>> page,Func<bool> eligible,Func<IDictationHold> makeHold,Action<string> notice,Func<long> now,Func<int,Task> wait=null,Action<string> trace=null){
-  this.page=page;this.eligible=eligible;this.makeHold=makeHold;this.notice=notice;this.now=now;this.wait=wait??(ms=>Task.Delay(ms));this.trace=trace??(_=>{});
+ internal DictationSession(Func<string,Task<string>> page,Func<bool> eligible,Func<IDictationHold> makeHold,Action<string> notice,Func<long> now,Func<int,Task> wait=null,Action<string> trace=null,Func<DiscordPresence> discordPresence=null){
+  this.page=page;this.eligible=eligible;this.makeHold=makeHold;this.notice=notice;this.now=now;this.wait=wait??(ms=>Task.Delay(ms));this.trace=trace??(_=>{});this.discordPresence=discordPresence??(()=>DiscordPresence.Running);
  }
  static string L(string a,string b){return PortableConfig.Text(a,b);}
  static bool Ended(string state){return state=="idle";}
+ DiscordPresence Presence(){try{return discordPresence();}catch{return DiscordPresence.Unknown;}}
+ bool OfflineGateLost(){return offlineDiscordBypass&&Presence()!=DiscordPresence.Absent;}
+ void NotifyOfflineGateLost(){trace("Discord: presence changed during offline bypass");notice(L("Discord has started or its status is unknown. Dictation stopped for microphone safety; retry to enable auto-mute.","Discord запустился или его состояние неизвестно. Диктовка остановлена для безопасности микрофона; повтори запуск с автоприглушением."));}
  void ReleaseHold(){var old=hold;hold=null;if(old!=null){trace("Discord: key release requested");old.Dispose();}}
- void MarkTranscribing(){if(!transcribing){trace("Recorder: transcribing");transcribing=true;finishAt=now();}finishing=true;startPending=false;Active=true;ReleaseHold();}
+ void MarkTranscribing(){if(!transcribing){trace("Recorder: transcribing");transcribing=true;finishAt=now();}finishing=true;startPending=false;Active=true;offlineDiscordBypass=false;ReleaseHold();}
  internal void Reset(bool warn){
-  bool uncertain=(Active||startPending)&&!transcribing;bool persist=warn&&(uncertain||uncertainRecorder);recoveryRequested=false;CancelAuto();epoch++;Active=false;Busy=false;finishing=false;startPending=false;uncertainRecorder=persist;transcribing=false;unknownSince=-1;
+  bool uncertain=(Active||startPending)&&!transcribing;bool persist=warn&&(uncertain||uncertainRecorder);recoveryRequested=false;offlineDiscordBypass=false;CancelAuto();epoch++;Active=false;Busy=false;finishing=false;startPending=false;uncertainRecorder=persist;transcribing=false;unknownSince=-1;
   ReleaseHold();
   if(warn&&uncertain)notice(L("Recording may still be active. The key release was requested; check Doter and Discord before speaking.","Запись может ещё идти. Отпускание клавиши запрошено. Проверь Doter и Discord, прежде чем говорить."));
  }
@@ -71,6 +76,7 @@ internal sealed class DictationSession {
     if(Ended(state)){Reset(false);return;}
     if(transcribing&&state=="recording"){RecorderReappeared();return;}
     if(state=="transcribing")MarkTranscribing();
+    if(!finishing&&OfflineGateLost()){NotifyOfflineGateLost();await FinishBounded(ticket);return;}
     if(finishing){
      notice(L("Waiting for the previous Stop request. Check the draft in Doter.","Дожидаюсь выполнения команды остановки. Проверь черновик в Doter."));return;
     }
@@ -90,7 +96,13 @@ internal sealed class DictationSession {
    }
    if(recoveryRequested){Reset(false);return;}
    uncertainRecorder=false;started=now();
-   if(settings.Discord){
+   var presence=settings.Discord?Presence():DiscordPresence.Absent;
+   if(settings.Discord&&presence==DiscordPresence.Unknown){
+    Reset(false);notice(L("Could not verify whether Discord is running. Dictation was not started; disable auto-mute only if you intend to record without it.","Не удалось определить, запущен ли Discord. Диктовка не началась; отключи автоприглушение, только если хочешь записывать без него."));return;
+   }
+   offlineDiscordBypass=settings.Discord&&presence==DiscordPresence.Absent;
+   if(offlineDiscordBypass)trace("Discord: not running; skip mute key");
+   if(settings.Discord&&presence==DiscordPresence.Running){
     var lease=makeHold();hold=lease;trace("Discord: hold requested");
     bool held=await lease.Start(settings.MuteKey);trace(held?"Windows accepted key input; Discord mute is unverified":"Discord key hold not confirmed");
     if(!Valid(ticket))return;
@@ -114,6 +126,7 @@ internal sealed class DictationSession {
     if(recoveryRequested){Reset(false);return;}
     if(!Pulse()){Reset(false);return;}
    }
+   if(OfflineGateLost()){NotifyOfflineGateLost();Reset(false);return;}
    startPending=true;var result=await Read(manual?"manual-start":"start");if(!Valid(ticket))return;
    if(result!="started"&&result!="timeout"){Reset(false);uncertainRecorder=true;notice(L("Start was not confirmed. Check Doter's microphone before speaking.","Начало записи не подтверждено. Проверь микрофон Doter, прежде чем говорить."));return;}
    // The real Dot may display "Starting dictation; click to cancel" for seconds.
@@ -122,9 +135,10 @@ internal sealed class DictationSession {
    long requested=now();bool sawStarting=false;int consecutiveIdle=0;
    for(int i=0;i<100&&now()-requested<StartupLimitMs;i++){
     if(!Valid(ticket))return;
+    if(OfflineGateLost()){NotifyOfflineGateLost();await FinishBounded(ticket);return;}
     if(!Pulse()){notice(L("Discord key status is unknown. Check the recorder.","Статус клавиши Discord неизвестен. Проверь, идёт ли запись."));await FinishBounded(ticket);return;}
     state=await Read("probe");if(!Valid(ticket))return;
-    if(state=="recording"){trace("Recorder: active confirmed");startPending=false;Active=true;unknownSince=-1;return;}
+    if(state=="recording"){trace("Recorder: active confirmed");startPending=false;Active=true;unknownSince=-1;if(offlineDiscordBypass){try{notice(L("Discord is not running. Dictation is active without Discord auto-mute.","Discord не запущен. Диктовка работает без автоприглушения Discord."));}catch{}}return;}
     if(state=="transcribing"){MarkTranscribing();return;}
     if(state=="offroute"){ReleaseUncertain();return;}
     if(state=="starting")sawStarting=true;
@@ -166,6 +180,7 @@ internal sealed class DictationSession {
    if(Ended(state)){Reset(false);return;}
    if(transcribing&&state=="recording"){RecorderReappeared();return;}
    if(state=="transcribing")MarkTranscribing();
+   if(!finishing&&OfflineGateLost()){NotifyOfflineGateLost();await FinishBounded(ticket);return;}
    if(!Pulse()){
     notice(L("Discord key status is unknown. Finishing dictation if possible.","Статус клавиши Discord неизвестен. Пробую завершить диктовку."));
     await FinishBounded(ticket);return;
